@@ -170,8 +170,8 @@ def test_a_task_file_is_parsed_once_and_each_load_is_its_own_copy(
         assert reads == []
         one, two = first["tasks"][0], second["tasks"][0]
         assert one is not two and one["stages"] is not two["stages"]
-        # Result bodies are shared; nothing changes one in place.
-        assert one["artifacts"][-1]["result"] is two["artifacts"][-1]["result"]
+        # Result bodies come from the same recent read; nothing changes one in place.
+        assert one["artifacts"][-1]["result"] == two["artifacts"][-1]["result"]
         # An unsaved change stays in its own copy.
         one["job_description"] = "Unsaved change."
         with applications.write_lock():
@@ -193,6 +193,58 @@ def test_a_task_file_is_parsed_once_and_each_load_is_its_own_copy(
         # Another process's Flow parses and verifies the file itself.
         other = flow.root / "snapshots" / task["id"] / f"{saved['revision']}.json"
         assert read(other, "task")["job_description"] == "Saved change."
+    finally:
+        flow.close()
+
+
+def test_result_bodies_are_read_from_their_task_file_when_used(application, tmp_path):
+    # 2026-12-07: 240 tasks' result bodies (1.1 GB) stayed parsed in memory, 6.8 GB.
+    import copy
+
+    from career_evidence_graph.application_flow import _LazyResult, digest
+
+    applications, job = application
+    flow = service(applications, tmp_path / "flow")
+    try:
+        flow.create(job["id"], job["revision"])
+        body = {"kind": "draft", "id": "d1", "content": {"lines": ["one", "two"]}}
+        with applications.write_lock():
+            state = flow._load()
+            state["tasks"][0]["artifacts"].append(
+                {"stage": "resume", "adopted": True, "result": copy.deepcopy(body)}
+            )
+            flow._save(state)
+            saved_revision = state["tasks"][0]["revision"]
+        flow._results._files.clear()
+        with applications.write_lock():
+            task = flow._load_shared()["tasks"][0]
+        result = task["artifacts"][-1]["result"]
+        assert isinstance(result, _LazyResult) and isinstance(result, dict)
+        # Keys and short values need no file read.
+        assert result.get("kind") == "draft" and result["id"] == "d1" and "content" in result
+        assert list(result) == list(body) and len(result) == 3
+        assert flow._results._files == {}
+        # The body is read on use and reads as the same dict everywhere.
+        assert result["content"] == body["content"] and result == body
+        assert json.loads(json.dumps(task))["artifacts"][-1]["result"] == body
+        assert {**result} == body and dict(result) == body
+        whole = copy.deepcopy(task)
+        assert type(whole["artifacts"][-1]["result"]) is dict
+        whole["artifacts"][-1]["result"]["content"]["lines"].append("three")
+        assert result["content"]["lines"] == ["one", "two"]
+        # The record's digest and an unchanged save are as before.
+        plain = copy.deepcopy(task)
+        assert digest(plain) == digest(task)
+        with applications.write_lock():
+            state = flow._load()
+            flow._save(state)
+            assert state["tasks"][0]["revision"] == saved_revision
+            # A write gives the result its own copy and saves it as a new revision.
+            state["tasks"][0]["artifacts"][-1]["result"]["note"] = "changed"
+            flow._save(state)
+            changed = flow._load()["tasks"][0]["artifacts"][-1]["result"]
+        assert changed == body | {"note": "changed"}
+        assert result == body
     finally:
         flow.close()
 

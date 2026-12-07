@@ -558,19 +558,193 @@ LETTER_CONTINUATIONS = frozenset({"letter_generation_failed", "letter_generation
 TASK_BRIEF_KEYS = frozenset({"id", "revision", "application_id", "status"})
 
 
-class _TaskFile:
-    """One task revision file: its small part as JSON text and its result bodies.
+# The own storage of a _LazyResult: one key no result has, so C code that reads a
+# dict's storage directly (the JSON encoder, ** unpacking) uses the methods instead.
+_LAZY_KEY = "\x00saved-result"
+# Top-level values up to this length stay with each lazy result, so metadata reads
+# (kind, id, status) need no file read.
+_SHORT = 256
 
-    ``task()`` gives a fresh copy of everything except ``artifacts[i]["result"]``,
-    which is shared: no caller changes a saved result in place (2026-12-01). The
-    small part is about 6% of the file, so a copy costs a fraction of a parse.
+
+def _result_head(result):
+    """A result body's keys and short top-level values."""
+    if isinstance(result, _LazyResult) and result._own is None:
+        return result._keys, result._short
+    body = result._body() if isinstance(result, _LazyResult) else result
+    return tuple(body), {
+        key: value
+        for key, value in body.items()
+        if value is None
+        or isinstance(value, (bool, int, float))
+        or (isinstance(value, str) and len(value) <= _SHORT)
+    }
+
+
+class _LazyResult(dict):
+    """One saved artifact result body, read from its task file when first used.
+
+    2026-12-07: every task's result bodies (1.1 GB of JSON, 240 tasks) stayed parsed
+    in memory; the backend reached 6.8 GB, mostly in swap, and the first status read
+    after a restart took 203 s. A result now behaves as the same dict but holds only
+    its keys and short values; the body comes from the service's small cache of
+    recently read task files. ``deepcopy`` gives an independent plain dict, and a
+    write first gives this object its own copy (no caller changes a saved result in
+    place, 2026-12-01).
     """
 
-    __slots__ = ("identity", "_small", "_results")
+    __slots__ = ("_source", "_index", "_keys", "_short", "_own")
 
-    def __init__(self, identity, task):
+    def __init__(self, source, index, keys, short):
+        dict.__init__(self, {_LAZY_KEY: True})
+        self._source = source
+        self._index = index
+        self._keys = keys
+        self._short = short
+        self._own = None
+
+    def _body(self):
+        return self._own if self._own is not None else self._source.result(self._index)
+
+    def _detach(self):
+        if self._own is None:
+            self._own = dict(self._source.result(self._index))
+        return self._own
+
+    def saved_in(self, source, index):
+        """Whether this is still ``source``'s unchanged result at ``index``."""
+        return self._own is None and self._index == index and self._source.identity == source.identity
+
+    def __getitem__(self, key):
+        if self._own is None and key in self._short:
+            return self._short[key]
+        return self._body()[key]
+
+    def get(self, key, default=None):
+        if self._own is None:
+            if key in self._short:
+                return self._short[key]
+            if key not in self._keys:
+                return default
+        return self._body().get(key, default)
+
+    def __contains__(self, key):
+        return key in (self._keys if self._own is None else self._own)
+
+    def __iter__(self):
+        return iter(self._keys if self._own is None else self._own)
+
+    def __reversed__(self):
+        return reversed(self._keys if self._own is None else tuple(self._own))
+
+    def __len__(self):
+        return len(self._keys if self._own is None else self._own)
+
+    def keys(self):
+        return self._body().keys()
+
+    def values(self):
+        return self._body().values()
+
+    def items(self):
+        return self._body().items()
+
+    def __eq__(self, other):
+        return self._body() == (other._body() if isinstance(other, _LazyResult) else other)
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = None
+
+    def __repr__(self):
+        return repr(self._body())
+
+    def __or__(self, other):
+        return dict(self._body()) | other
+
+    def __ror__(self, other):
+        return other | dict(self._body())
+
+    def copy(self):
+        return dict(self._body())
+
+    def __copy__(self):
+        return dict(self._body())
+
+    def __deepcopy__(self, memo):
+        return deepcopy(self._body(), memo)
+
+    def __reduce_ex__(self, protocol):
+        return (dict, (dict(self._body()),))
+
+    def __setitem__(self, key, value):
+        self._detach()[key] = value
+
+    def __delitem__(self, key):
+        del self._detach()[key]
+
+    def __ior__(self, other):
+        self._detach().update(other)
+        return self
+
+    def pop(self, *args):
+        return self._detach().pop(*args)
+
+    def popitem(self):
+        return self._detach().popitem()
+
+    def setdefault(self, key, default=None):
+        return self._detach().setdefault(key, default)
+
+    def update(self, *args, **kwargs):
+        self._detach().update(*args, **kwargs)
+
+    def clear(self):
+        self._detach().clear()
+
+
+class _ResultCache:
+    """The result bodies of the few task files used most recently (thread-safe)."""
+
+    def __init__(self, size=6):
+        self._size = size
+        self._files = {}
+        self._lock = threading.Lock()
+
+    def get(self, identity):
+        with self._lock:
+            results = self._files.pop(identity, None)
+            if results is not None:
+                self._files[identity] = results
+            return results
+
+    def put(self, identity, results):
+        with self._lock:
+            self._files.pop(identity, None)
+            self._files[identity] = results
+            while len(self._files) > self._size:
+                self._files.pop(next(iter(self._files)))
+
+
+class _TaskFile:
+    """One task revision file: its small part as JSON text; result bodies stay on disk.
+
+    ``task()`` gives a fresh copy of the small part with a ``_LazyResult`` at each
+    ``artifacts[i]["result"]`` that is a dict (2026-12-01: each file split once;
+    2026-12-07: result bodies read when used, see _LazyResult).
+    """
+
+    __slots__ = ("identity", "_small", "_heads", "_others", "_cache")
+
+    def __init__(self, identity, task, cache):
         self.identity = identity
-        self._small, self._results = self._split(task)
+        self._cache = cache
+        self._small, results = self._split(task)
+        self._heads = {i: _result_head(r) for i, r in results.items() if isinstance(r, dict)}
+        # A result that is not a dict is kept as it is.
+        self._others = {i: r for i, r in results.items() if not isinstance(r, dict)}
+        if results and not any(isinstance(r, _LazyResult) for r in results.values()):
+            cache.put(identity, results)
 
     @staticmethod
     def _split(task):
@@ -588,16 +762,35 @@ class _TaskFile:
 
     def task(self):
         task = json.loads(self._small)
-        for index, result in self._results.items():
+        for index, (keys, short) in self._heads.items():
+            task["artifacts"][index]["result"] = _LazyResult(self, index, keys, short)
+        for index, result in self._others.items():
             task["artifacts"][index]["result"] = result
         return task
 
+    def result(self, index):
+        """One result body, from the cache or read again from this unchanged file."""
+        results = self._cache.get(self.identity)
+        if results is None:
+            path = Path(self.identity[0])
+            info = path.stat()
+            if (str(path), info.st_ino, info.st_mtime_ns, info.st_size) != self.identity:
+                raise ValueError("task file changed after it was read")
+            artifacts = helper.read_json_object(path, "application flow task")["artifacts"]
+            results = {i: artifacts[i]["result"] for i in self._heads}
+            self._cache.put(self.identity, results)
+        return results[index]
+
     def same(self, task):
-        """Equal small part, and each result body is the very object this file holds."""
+        """Equal small part, and each result is still this file's own."""
         small, results = self._split(task)
         return (
-            results.keys() == self._results.keys()
-            and all(results[index] is self._results[index] for index in results)
+            results.keys() == self._heads.keys() | self._others.keys()
+            and all(
+                isinstance(results[i], _LazyResult) and results[i].saved_in(self, i)
+                for i in self._heads
+            )
+            and all(results[i] == self._others[i] for i in self._others)
             and small == self._small
         )
 
@@ -630,6 +823,7 @@ class ApplicationFlowService:
         # Each read task revision file, split once into its small part and its result
         # bodies (_TaskFile), by path (2026-12-01).
         self._task_files = {}
+        self._results = _ResultCache()
         self._stored_format = None
         self.callbacks = dict(callbacks or {})
         self.input_provider = input_provider
@@ -846,8 +1040,9 @@ class ApplicationFlowService:
         2026-12-01: every write lock hold re-parsed all current task files (1.4 GB,
         10–17 s), leaving the lock held for about 80% of a job's preparation. Artifact
         result bodies are 94% of those bytes and are never changed in place, so each
-        file is split once (_TaskFile): every read parses only the small part again
-        and shares the result bodies. The digest is still checked once per file
+        file is split once (_TaskFile): every read parses only the small part again.
+        2026-12-07: result bodies are no longer kept for every file; each is a
+        _LazyResult read again when used. The digest is still checked once per file
         identity.
         """
         identity = self._file_identity(path)
@@ -859,8 +1054,8 @@ class ApplicationFlowService:
             if task.get("revision") != digest({k: v for k, v in task.items() if k != "revision"}):
                 raise ValueError("task file differs from its revision")
             self._verified_tasks.add(identity)
-        self._task_files[str(path)] = _TaskFile(identity, task)
-        return task
+        entry = self._task_files[str(path)] = _TaskFile(identity, task, self._results)
+        return entry.task()
 
     def _unchanged(self, path, task):
         """Whether ``task`` equals the verified revision file at ``path`` (no digest)."""
@@ -929,7 +1124,9 @@ class ApplicationFlowService:
                 helper.atomic_write_json(path, task)
                 self._verified_tasks.add(self._file_identity(path))
                 if folder == "snapshots":
-                    self._task_files[str(path)] = _TaskFile(self._file_identity(path), task)
+                    self._task_files[str(path)] = _TaskFile(
+                        self._file_identity(path), task, self._results
+                    )
             elif (
                 self._file_identity(path) not in self._verified_tasks
                 and helper.read_json_object(path, "historical application flow") != task
