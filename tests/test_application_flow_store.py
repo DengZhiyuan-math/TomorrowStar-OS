@@ -141,6 +141,62 @@ def test_loads_never_share_objects_and_saves_skip_unchanged_digests(
         flow.close()
 
 
+def test_a_task_file_is_parsed_once_and_each_load_is_its_own_copy(
+    application, tmp_path, monkeypatch
+):
+    # 2026-12-01: every write lock hold re-parsed 1.4 GB of task files (10–17 s each).
+    applications, job = application
+    flow = service(applications, tmp_path / "flow")
+    try:
+        task = flow.create(job["id"], job["revision"])
+        with applications.write_lock():
+            state = flow._load()
+            state["tasks"][0]["artifacts"].append(
+                {"stage": "analysis", "adopted": True, "result": {"body": ["large"]}}
+            )
+            flow._save(state)
+        reads, read = [], helper.read_json_object
+        monkeypatch.setattr(
+            helper,
+            "read_json_object",
+            lambda source, label: (
+                (reads.append(source) if "snapshots" in str(source) else None)
+                or read(source, label)
+            ),
+        )
+        with applications.write_lock():
+            first = flow._load()
+            second = flow._load()
+        assert reads == []
+        one, two = first["tasks"][0], second["tasks"][0]
+        assert one is not two and one["stages"] is not two["stages"]
+        # Result bodies are shared; nothing changes one in place.
+        assert one["artifacts"][-1]["result"] is two["artifacts"][-1]["result"]
+        # An unsaved change stays in its own copy.
+        one["job_description"] = "Unsaved change."
+        with applications.write_lock():
+            again = flow._load()["tasks"][0]
+        assert again["job_description"] != "Unsaved change."
+        assert again == two and reads == []
+        # A changed small part is saved as a new revision; an unchanged task is not.
+        with applications.write_lock():
+            state = flow._load()
+            before = state["tasks"][0]["revision"]
+            flow._save(state)
+            assert flow._load()["tasks"][0]["revision"] == before
+            state = flow._load()
+            state["tasks"][0]["job_description"] = "Saved change."
+            flow._save(state)
+            saved = flow._load()["tasks"][0]
+        assert saved["revision"] != before and saved["job_description"] == "Saved change."
+        assert saved["id"] == task["id"] and reads == []
+        # Another process's Flow parses and verifies the file itself.
+        other = flow.root / "snapshots" / task["id"] / f"{saved['revision']}.json"
+        assert read(other, "task")["job_description"] == "Saved change."
+    finally:
+        flow.close()
+
+
 def test_a_shared_read_reparses_only_the_changed_task(application, tmp_path):
     # 2026-11-24: one changed task re-read all 144 (868 MB) for each page read.
     applications, job = application

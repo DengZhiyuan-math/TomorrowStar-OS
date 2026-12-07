@@ -23,7 +23,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
-from threading import RLock, local
+from threading import RLock, get_ident, local
 from uuid import uuid4
 
 STATUS_LABELS = {
@@ -384,6 +384,9 @@ class ApplicationStore:
             raise PortalDataError("tracker-missing", "投递记录目录不存在。", 404)
         self._lock = RLock()
         self._write_descriptor: int | None = None
+        # The thread holding the outermost write lock and that hold's number (2026-12-01).
+        self._holder: int | None = None
+        self._holds = 0
 
     @contextmanager
     def write_lock(self):
@@ -401,15 +404,22 @@ class ApplicationStore:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX)
                 self._write_descriptor = descriptor
+                self._holds += 1
+                self._holder = get_ident()
                 held = time.monotonic()
                 if os.environ.get("TOMORROWSTAR_LOCK_LOG"):
                     _LOCK_STEPS.steps = {}
                 yield
             finally:
                 self._write_descriptor = None
+                self._holder = None
                 os.close(descriptor)
                 steps, _LOCK_STEPS.steps = getattr(_LOCK_STEPS, "steps", None), None
                 _log_lock_hold(asked, held, steps)
+
+    def current_hold(self) -> int | None:
+        """This thread's outermost write-lock hold number, or None when it holds none."""
+        return self._holds if self._holder == get_ident() else None
 
     @staticmethod
     def _json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
