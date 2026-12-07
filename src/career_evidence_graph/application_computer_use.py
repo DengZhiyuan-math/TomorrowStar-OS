@@ -205,6 +205,11 @@ _FILL_RULES = """Fill every field of the application form, across its steps:
   user's decision: these jobs start after graduation). For a highest-qualification
   choice, select that degree, such as the doctorate for a PhD in progress; where text
   is asked, add the expected graduation date.
+- The user's standing answers (2026-12-07): a question about how the user heard
+  of the job or company takes its first real option, skipping a "Select One"
+  placeholder. A question whether the user has previously worked for or been
+  employed by this company or its group is answered No: the user has never held
+  formal employment.
 - Leave optional consents, marketing opt-ins and demographic questions empty
   unless a confirmed answer covers them.
 - Upload resume_path to the resume or CV field, and cover_letter_path to a cover
