@@ -12,6 +12,7 @@ from test_j08_flow_combination import json_flow as json_flow
 from test_j08_flow_combination import start_json_writing
 
 from career_evidence_graph import application_experience_latex as generation
+from career_evidence_graph import application_resume_author as resume_author
 from career_evidence_graph.application_resume_author import execute_content_generation
 from career_evidence_graph.application_resume_content import validate_plan
 from career_evidence_graph.career_portal_data import PortalDataError
@@ -64,6 +65,23 @@ def author_output(request):
         # The writer's union schema is answered inside "result".
         return {"result": scoped_output(request["context"])}
     return {"passed": True, "issues": [], "content_patch": None, "rewrite_experience_ids": []}
+
+
+def test_experience_writers_run_at_the_same_time(json_flow):
+    """2026-12-01: independent experience writers no longer wait for each other."""
+    task = start_json_writing(json_flow)
+    identifier = task["experience_handoff"]["id"]
+    # Both writers must be inside the model call together, or the barrier times out.
+    together = threading.Barrier(2, timeout=10)
+
+    def runner(config, prompt, **kwargs):
+        request = json.loads(prompt.split("\n", 1)[1])
+        if request["role"].startswith("experience-"):
+            together.wait()
+        return response(author_output(request))
+
+    result = execute_content_generation(json_flow.store, identifier, runner=runner)
+    assert result["kind"] == "draft"
 
 
 @pytest.mark.parametrize("corrects_patch", [True, False])
@@ -179,8 +197,11 @@ def test_actual_scoped_resume_writer_runs_before_whole_letter_writer(json_flow):
     assert calls.index("letter-author") > calls.index("review")
 
 
-def test_an_author_call_without_answer_is_resent_alone(json_flow):
+def test_an_author_call_without_answer_is_resent_alone(json_flow, monkeypatch):
     """Model Call Record: only the unanswered call is sent again; answered ones are kept."""
+    # Synthetic answers cannot pass recorded-result verification, so writers run one at
+    # a time here; concurrent writers would leave unverifiable answers to replay.
+    monkeypatch.setattr(resume_author, "WRITERS", 1)
     case = json_flow
     task = start_json_writing(case)
     calls, lost = [], []
@@ -211,8 +232,11 @@ def test_an_author_call_without_answer_is_resent_alone(json_flow):
     assert resent.count(lost[0]) == 1
 
 
-def test_an_author_reservation_saved_before_model_call_record_is_resent(json_flow):
+def test_an_author_reservation_saved_before_model_call_record_is_resent(json_flow, monkeypatch):
     """A legacy intent.json without a result no longer blocks: that one call is resent."""
+    # Synthetic answers cannot pass recorded-result verification, so writers run one at
+    # a time here; concurrent writers would leave unverifiable answers to replay.
+    monkeypatch.setattr(resume_author, "WRITERS", 1)
     case = json_flow
     task = start_json_writing(case)
     calls, lost = [], []
@@ -1143,3 +1167,54 @@ def test_a_review_patch_after_confirmed_wording_keeps_the_confirmed_bullets(json
     content = content_output(generation._load(case.store, identifier)[1])["resume_content"]
     assert content["summary"][0]["text"] == "Synthetic, sharper focus."
     assert all(item["protected"] for row in content["experiences"] for item in row["items"])
+
+
+def _borrowing_plan():
+    def assignment(eid, title, facts, points):
+        return {
+            "experience_id": eid,
+            "experience": {"title": title, "facts": [{"text": text} for text in facts]},
+            "writing_requirements": points,
+        }
+
+    original = {
+        "assignments": [
+            assignment("exp-options", "Options Research", ["Reconciled LEAN replay."], []),
+            assignment(
+                "exp-vol", "Volatility Research", ["Built the pipeline with Qlib and LightGBM."], []
+            ),
+        ]
+    }
+    plan = {
+        "assignments": [
+            assignment(
+                "exp-options",
+                "Options Research",
+                ["Reconciled LEAN replay."],
+                ["Lead with the LEAN replay.", "Show the Qlib and LightGBM pipeline."],
+            )
+        ]
+    }
+    return plan, original
+
+
+def test_a_point_borrowed_from_another_experience_is_sent_back_then_dropped():
+    """2026-11-28 (Vontobel): SmartOption was asked for Volatility Wins' Qlib pipeline."""
+    from career_evidence_graph.application_resume_author import _require_own_points
+
+    plan, original = _borrowing_plan()
+    with pytest.raises(ValueError, match="Qlib"):
+        _require_own_points(plan, original, strip=False)
+    dropped = _require_own_points(plan, original, strip=True)
+    assert dropped == [
+        {"experience_id": "exp-options", "point": "Show the Qlib and LightGBM pipeline."}
+    ]
+    assert plan["assignments"][0]["writing_requirements"] == ["Lead with the LEAN replay."]
+
+
+def test_the_users_kept_points_are_never_dropped():
+    from career_evidence_graph.application_resume_author import _require_own_points
+
+    plan, original = _borrowing_plan()
+    assert _require_own_points(plan, original, strip=False, kept={"exp-options": []}) == []
+    assert len(plan["assignments"][0]["writing_requirements"]) == 2

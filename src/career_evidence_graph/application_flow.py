@@ -332,7 +332,10 @@ def _preparation_progress(task, analysis):
         "resume_author_no_answer",
     }:
         status, reason = "waiting", "resume_author_input_required"
-        message = "简历写作需要处理对应经历，已保留完成片段和原稿。"
+        message = resume.get("error_message") or "简历写作停在一段经历上，已保留完成片段和原稿。"
+        if resume["error_code"] == "resume_author_material_required":
+            # 2026-11-28: Continue rewrites the stopped experience from its existing facts.
+            continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
         if resume["error_code"] == "resume_author_no_answer":
             message = "简历写作的模型调用没有返回结果，已保留完成片段；点继续只重发这一次调用。"
             continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
@@ -6259,6 +6262,8 @@ class ApplicationFlowService:
                         "resume_author_paused",
                         "resume_author_failed",
                         "resume_author_no_answer",
+                        # 2026-11-28: Continue rewrites the stopped experience from its facts.
+                        "resume_author_material_required",
                         "resume_latex_invalid",
                         # 2026-11-16 (Roche): an App restart stopped the writing.
                         "flow_interrupted",

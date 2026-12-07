@@ -12,6 +12,7 @@ from test_pipeline_current_job import current_pipeline as current_pipeline
 from test_pipeline_recommendation_queue import drive
 
 from career_evidence_graph import application_experience_latex as generation
+from career_evidence_graph import application_resume_author as resume_author
 from career_evidence_graph.application_resume_author import execute_content_generation
 from career_evidence_graph.career_portal_data import PortalDataError
 
@@ -253,3 +254,84 @@ def test_an_experience_id_miscopied_by_one_character_is_corrected_only_when_uniq
     ]
     assert choices["summary"][0]["text"] == "Kept as written: 7ebeb094eceebce"
     assert choices["skills"][0]["fact_refs"] == ["exp-aaaa1113::aaaa1113-fact-1"]
+
+
+def test_a_material_request_names_the_fact_and_continue_writes_without_it(json_flow, monkeypatch):
+    """2026-11-28: the stop said only "需要补充重要事实", and Continue could not move it."""
+    # Synthetic answers cannot pass recorded-result verification, so writers run one at
+    # a time here; concurrent writers would leave unverifiable answers to replay.
+    monkeypatch.setattr(resume_author, "WRITERS", 1)
+    case = json_flow
+    task = start_json_writing(case)
+    identifier = task["experience_handoff"]["id"]
+    contexts = []
+
+    def runner(config, prompt, **kwargs):
+        request = json.loads(prompt.split("\n", 1)[1])
+        if request["role"].startswith("experience-") and not contexts:
+            context = request["context"]
+            contexts.append(context)
+            asked = author_output(request)["result"]
+            asked.pop("items")
+            asked.update(
+                status="needs_material",
+                requests=[{"id": "r1", "field": "facts", "detail": "缺少模型的评估指标。"}],
+            )
+            return response({"result": asked})
+        if request["role"].startswith("experience-"):
+            contexts.append(request["context"])
+        return response(author_output(request))
+
+    with pytest.raises(PortalDataError) as stopped:
+        execute_content_generation(case.store, identifier, runner=runner)
+    title = contexts[0]["assignment"]["experience"]["title"]
+    assert stopped.value.code == "resume_author_material_required"
+    assert f"「{title}」" in stopped.value.message
+    assert "缺少模型的评估指标" in stopped.value.message and "点继续" in stopped.value.message
+    execute_content_generation(case.store, identifier, runner=runner)
+    retried = next(c for c in contexts[1:] if c["experience_id"] == contexts[0]["experience_id"])
+    assert retried["declined_material"][0]["detail"] == "缺少模型的评估指标。"
+    assert generation.generation_state(case.store, identifier)["review"]["passed"]
+
+
+def test_continue_after_a_material_request_finishes_the_resume(json_flow, monkeypatch):
+    """2026-11-28 (Vontobel): Continue was refused as flow_generation_not_adopted."""
+    # Synthetic answers cannot pass recorded-result verification, so writers run one at
+    # a time here; concurrent writers would leave unverifiable answers to replay.
+    monkeypatch.setattr(resume_author, "WRITERS", 1)
+    case = json_flow
+    task = start_json_writing(case)
+    identifier = task["experience_handoff"]["id"]
+    asked = []
+
+    def runner(config, prompt, **kwargs):
+        request = json.loads(prompt.split("\n", 1)[1])
+        if request["role"].startswith("experience-") and not asked:
+            asked.append(True)
+            result = author_output(request)["result"]
+            result.pop("items")
+            result.update(
+                status="needs_material",
+                requests=[{"id": "r1", "field": "facts", "detail": "缺少模型的评估指标。"}],
+            )
+            return response({"result": result})
+        return response(author_output(request))
+
+    case.flow.callbacks["resume"] = lambda request: execute_content_generation(
+        case.store, identifier, runner=runner
+    )
+    with pytest.raises(PortalDataError):
+        execute_content_generation(case.store, identifier, runner=runner)
+    with case.flow.applications.write_lock():
+        state = case.flow._load()
+        current = case.flow._task(state, task["id"])
+        current["status"] = "failed"
+        current["stages"]["resume"].update(
+            status="failed", error_code="resume_author_material_required"
+        )
+        case.flow._save(state)
+    progress = case.flow.progress(task["id"])
+    assert progress["can_continue"] and progress["wait_reason"] == "resume_author_input_required"
+    case.flow.continue_preparation(task["id"], progress["task_revision"], request_id="go")
+    done = wait_for(case.flow, task["id"], lambda row: row["status"] == "draft_ready")
+    assert done["draft_id"] == identifier
