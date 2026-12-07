@@ -387,6 +387,20 @@ def _preparation_progress(task, analysis):
         and resume.get("error_code") != "resume_author_paused"
     ):
         status, reason = "failed", "material_result_unknown"
+        # 2026-11-28: name the failed part and its saved reason.
+        label, part = next(
+            (label, part)
+            for label, part in (
+                ("简历 PDF 导出", export),
+                ("求职信写作", letter),
+                ("求职信 PDF 导出", letter_export),
+                ("简历写作", resume),
+            )
+            if part.get("status") == "failed"
+        )
+        message = f"{label}失败：" + (
+            part.get("error_message") or f"错误代码 {part.get('error_code') or '未记录'}"
+        )
     elif task.get("experience_handoff") and task["status"] == "needs_input":
         status, reason = "running", "codex_resume_required"
     elif any(
@@ -5941,6 +5955,10 @@ class ApplicationFlowService:
                     "material_consistency": (task.get("material_consistency") or {}).get(
                         "status", "not_started"
                     ),
+                    "material_conflicts": list(
+                        ((task.get("material_consistency") or {}).get("result") or {}).get("issues")
+                        or []
+                    ),
                     "paused_letter_retry": task["stages"]
                     .get("letter", {})
                     .get("paused_retry", False),
@@ -6251,8 +6269,11 @@ class ApplicationFlowService:
                     and retry
                 )
             ):
+                why = current.get("error_message") or current.get("error_code") or "原因未记录"
                 raise PortalDataError(
-                    "flow_generation_not_adopted", "经历写作尚未采用，请先完成或核验原交付。", 409
+                    "flow_generation_not_adopted",
+                    f"简历的经历还没写完，这种停止不能直接重写：上次停在“{why}”。已写好的部分保留。",
+                    409,
                 )
             if fixed_writing is not None and self.preparation_only:
                 from .application_draft import resume_language_policy

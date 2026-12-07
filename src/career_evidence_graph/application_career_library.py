@@ -1023,6 +1023,7 @@ class CareerLibrary:
                         for material in pending_materials(experience):
                             outcome = {
                                 "candidate_id": identifier,
+                                "title": experience["title"],
                                 "material_id": material["id"],
                                 "source_name": material["source_name"],
                                 "status": "structured_import_pending",
@@ -1030,12 +1031,17 @@ class CareerLibrary:
                             unavailable.append(outcome)
                             source_reads.append(dict(outcome))
                     if experience["metadata"].get("import_status") == "pending":
-                        outcome = {"candidate_id": identifier, "status": "import_pending"}
+                        outcome = {
+                            "candidate_id": identifier,
+                            "title": experience["title"],
+                            "status": "import_pending",
+                        }
                         unavailable.append(outcome)
                         source_reads.append(dict(outcome))
                     for source in experience["metadata"].get("unavailable_sources", []):
                         outcome = {
                             "candidate_id": identifier,
+                            "title": experience["title"],
                             "source_id": source,
                             "status": "unavailable",
                         }

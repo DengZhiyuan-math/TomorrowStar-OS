@@ -334,9 +334,11 @@ def test_incidental_legacy_edits_keep_failed_source_import_pending(library, chan
     saved = adapter.save_experience("alpha", expected_revision=first["revision"], **change)
     assert saved["metadata"]["import_status"] == "pending"
     snapshot = adapter.snapshot_for_analysis({"documents": [], "items": []}, ["alpha"])
-    assert {"candidate_id": "alpha", "status": "import_pending"} in snapshot["career_library"][
-        "unavailable_sources"
-    ]
+    assert {
+        "candidate_id": "alpha",
+        "title": saved["title"],
+        "status": "import_pending",
+    } in snapshot["career_library"]["unavailable_sources"]
 
 
 @pytest.mark.parametrize(
