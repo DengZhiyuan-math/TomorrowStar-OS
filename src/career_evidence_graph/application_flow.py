@@ -6320,6 +6320,8 @@ class ApplicationFlowService:
                         "resume_latex_invalid",
                         # 2026-11-16 (Roche): an App restart stopped the writing.
                         "flow_interrupted",
+                        # 2026-12-06 (Capstone): an unreadable draft checkpoint.
+                        "resume_draft_invalid",
                         # 2026-11-12: a reviewed plan resumes its own unadopted handoff.
                         "resume_plan_review_required",
                         "resume_wording_review_required",

@@ -335,3 +335,31 @@ def test_continue_after_a_material_request_finishes_the_resume(json_flow, monkey
     case.flow.continue_preparation(task["id"], progress["task_revision"], request_id="go")
     done = wait_for(case.flow, task["id"], lambda row: row["status"] == "draft_ready")
     assert done["draft_id"] == identifier
+
+
+def test_retry_rewrites_a_resume_whose_draft_checkpoint_was_unreadable(json_flow):
+    """2026-12-06 (Capstone): Continue was refused as flow_generation_not_adopted."""
+    case = json_flow
+    task = start_json_writing(case)
+    identifier = task["experience_handoff"]["id"]
+    case.flow.callbacks["resume"] = lambda request: execute_content_generation(
+        case.store,
+        identifier,
+        runner=lambda config, prompt, **kwargs: response(
+            author_output(json.loads(prompt.split("\n", 1)[1]))
+        ),
+    )
+    with case.flow.applications.write_lock():
+        state = case.flow._load()
+        current = case.flow._task(state, task["id"])
+        current["status"] = "failed"
+        current["stages"]["resume"].update(
+            status="failed",
+            error_code="resume_draft_invalid",
+            error_message="草稿检查点不能核验，请重新生成。",
+        )
+        case.flow._save(state)
+    current = case.flow.task_snapshot(task["id"])
+    case.flow.start(task["id"], current["revision"], "resume", retry=True)
+    done = wait_for(case.flow, task["id"], lambda row: row["status"] == "draft_ready")
+    assert done["draft_id"] == identifier

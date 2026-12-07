@@ -1181,6 +1181,7 @@ def test_a_job_country_falls_back_to_the_pages_structured_country(record, countr
     "stage",
     [
         {"status": "failed", "error_code": "flow_interrupted", "attempt_id": "a1"},
+        {"status": "failed", "error_code": "resume_draft_invalid", "attempt_id": "a1"},
         {
             "status": "needs_recheck",
             "error_code": "resume_author_needs_recheck",

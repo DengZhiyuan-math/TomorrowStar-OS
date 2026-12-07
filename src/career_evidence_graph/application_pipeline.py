@@ -2684,7 +2684,9 @@ class ApplicationPipeline:
         ) or (
             resume.get("status") == "failed"
             # 2026-11-16 (Roche): an App restart during writing leaves flow_interrupted.
-            and resume.get("error_code") in {"resume_latex_invalid", "flow_interrupted"}
+            # 2026-12-06 (Capstone): an unreadable draft checkpoint asks to regenerate.
+            and resume.get("error_code")
+            in {"resume_latex_invalid", "flow_interrupted", "resume_draft_invalid"}
             and (task.get("experience_handoff") or {}).get("status") != "adopted"
         ):
             retried = True

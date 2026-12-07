@@ -131,7 +131,7 @@ def test_draft_read_rejects_damaged_or_redirected_checkpoints(latex_checkpoint, 
         (directory / "draft.json").unlink()
         (directory / "draft.json").symlink_to(foreign)
     elif mutation == "oversized":
-        (directory / "draft.json").write_bytes(b" " * 4_000_001)
+        (directory / "draft.json").write_bytes(b" " * (32 * 1024 * 1024 + 1))
     else:
         integrity = json.loads((directory / "draft-integrity.json").read_text())
         integrity["id"] = "f" * 32
@@ -140,6 +140,18 @@ def test_draft_read_rejects_damaged_or_redirected_checkpoints(latex_checkpoint, 
         store.draft(result["id"])
     assert failure.value.code == "resume_draft_invalid"
     assert calls == []
+
+
+def test_draft_read_accepts_checkpoint_larger_than_two_mib(latex_checkpoint):
+    """Archived generation sources grow with the career library."""
+    store, _, result, _, _ = latex_checkpoint
+    directory = store.root / result["id"]
+    raw = (directory / "draft.json").read_bytes() + b" " * (3 * 1024 * 1024)
+    (directory / "draft.json").write_bytes(raw)
+    integrity = json.loads((directory / "draft-integrity.json").read_text())
+    integrity["sha256"] = hashlib.sha256(raw).hexdigest()
+    (directory / "draft-integrity.json").write_text(json.dumps(integrity))
+    assert store.draft(result["id"])["draft_sha256"] == integrity["sha256"]
 
 
 def test_reading_saved_draft_does_not_recompute_or_mutate_it(latex_checkpoint):
