@@ -133,6 +133,9 @@ SUBMIT_WAIT_LIMIT = 5
 # 2026-11-12 (user decision): a job whose researched yearly pay reaches this stops for
 # the user's review of the résumé plan, like a high match or a target company.
 HIGH_SALARY_CHF = 200_000
+# 2026-11-30 (user decision, DBS VP at 40 points): high pay alone stops a job only
+# when its match score's upper bound reaches this line.
+HIGH_SALARY_MIN_SCORE = 55
 
 
 def _plan_key(plan):
@@ -2236,6 +2239,9 @@ class ApplicationPipeline:
         if self._target_job(item):
             reasons.append("目标公司")
         if reasons:
+            return reasons
+        upper = (item.get("score") or {}).get("upper")
+        if upper is None or upper < HIGH_SALARY_MIN_SCORE:
             return reasons
         salary = self._salary_result(item)
         if salary is None:

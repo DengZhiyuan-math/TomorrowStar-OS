@@ -670,11 +670,19 @@ def test_a_high_value_job_waits_for_the_resume_plan_and_feedback_plans_again(
     assert len(attempts) == 6
 
 
-@pytest.mark.parametrize(("high", "waits"), [(250_000, True), (150_000, False)])
-def test_researched_pay_from_200k_chf_makes_a_job_high_value(queue_environment, high, waits):
-    """2026-11-12 (user decision): a yearly pay of 200,000 CHF or more is high value."""
+@pytest.mark.parametrize(
+    ("high", "upper", "waits"),
+    [(250_000, 60, True), (150_000, 60, False), (250_000, 40, False), (250_000, None, False)],
+)
+def test_researched_pay_from_200k_chf_makes_a_job_high_value(queue_environment, high, upper, waits):
+    """2026-11-12 (user decision): a yearly pay of 200,000 CHF or more is high value;
+    2026-11-30: only when the match score reaches 55."""
     pipeline, _flow, _intake, _worker, _reads, _fetches, _messages = queue_environment
-    item = {"recommendation_id": "r1", "salary_research": {"yearly_high_chf": high}}
+    item = {
+        "recommendation_id": "r1",
+        "salary_research": {"yearly_high_chf": high},
+        "score": {"upper": upper},
+    }
     reasons = pipeline._precision_reasons(item, "auto")
     assert bool(reasons) is waits
     if waits:
