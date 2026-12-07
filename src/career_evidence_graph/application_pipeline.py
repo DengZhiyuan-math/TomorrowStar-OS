@@ -86,6 +86,25 @@ _EXPORT_ENVIRONMENT_FAILURES = frozenset(
 )
 
 
+# 2026-11-28: a stopped mail read says why, not only "see the reason".
+_INTAKE_STOPS = {
+    "gmail_unavailable": "连不上 Gmail",
+    "gmail_account_changed": "Gmail 登录的账号已变化，需要重新收录",
+    "intake_failed": "整理推荐邮件时出错",
+    "intake_interrupted": "上次读取被中断（App 曾退出）",
+    "intake_interrupted_before_save": "上次读取在保存前被中断（App 曾退出）",
+}
+
+
+def _intake_stop(intake):
+    """Why a mail read stopped, in the user's words."""
+    code = intake.get("error_code") or ""
+    why = _INTAKE_STOPS.get(code) or (
+        f"错误代码 {code}" if code else f"状态 {intake.get('status')}"
+    )
+    return f"推荐邮件没有读完：{why}。"
+
+
 def _mismatch(eligibility):
     """The JD's hard conditions the saved facts do not meet, as listed to the user."""
     return [row["text"] for row in eligibility["conditions"] if row["status"] == "conflict"][:3]
@@ -114,6 +133,9 @@ SUBMIT_WAIT_LIMIT = 5
 # 2026-11-12 (user decision): a job whose researched yearly pay reaches this stops for
 # the user's review of the résumé plan, like a high match or a target company.
 HIGH_SALARY_CHF = 200_000
+# 2026-11-30 (user decision, DBS VP at 40 points): high pay alone stops a job only
+# when its match score's upper bound reaches this line.
+HIGH_SALARY_MIN_SCORE = 55
 
 
 def _plan_key(plan):
@@ -2218,6 +2240,9 @@ class ApplicationPipeline:
             reasons.append("目标公司")
         if reasons:
             return reasons
+        upper = (item.get("score") or {}).get("upper")
+        if upper is None or upper < HIGH_SALARY_MIN_SCORE:
+            return reasons
         salary = self._salary_result(item)
         if salary is None:
             return None
@@ -2659,7 +2684,9 @@ class ApplicationPipeline:
         ) or (
             resume.get("status") == "failed"
             # 2026-11-16 (Roche): an App restart during writing leaves flow_interrupted.
-            and resume.get("error_code") in {"resume_latex_invalid", "flow_interrupted"}
+            # 2026-12-06 (Capstone): an unreadable draft checkpoint asks to regenerate.
+            and resume.get("error_code")
+            in {"resume_latex_invalid", "flow_interrupted", "resume_draft_invalid"}
             and (task.get("experience_handoff") or {}).get("status") != "adopted"
         ):
             retried = True
@@ -2792,7 +2819,12 @@ class ApplicationPipeline:
             self._stop(
                 state,
                 "needs_recheck" if outcome["status"] == "unknown" else "needs_input",
-                "当前岗位分析仍需处理或核验，保留原任务；不会自动重放。",
+                "岗位分析没有完成："
+                + (
+                    self._analysis_failure_reason(outcome)
+                    or f"错误代码 {outcome.get('error_code') or outcome['status']}"
+                )
+                + "。原任务保留，不会自动重放。",
             )
         self._save(state)
 
@@ -3221,7 +3253,7 @@ class ApplicationPipeline:
                 return
             if intake["status"] not in {"complete", "no_matches"}:
                 state.update(resume_status="reading_email", wait_reason="mail_capture_incomplete")
-                self._stop(state, "needs_input", "邮件收录尚未完成，请先处理本次读取原因。")
+                self._stop(state, "needs_input", _intake_stop(intake))
                 return
             state["status"] = "selecting_job"
             self._save(state)
@@ -3478,7 +3510,12 @@ class ApplicationPipeline:
                         "needs_recheck"
                         if consistency["status"] == "needs_recheck"
                         else "needs_input",
-                        "两份材料存在事实冲突，请处理对应正文。"
+                        "简历和求职信的事实互相冲突："
+                        + (
+                            "；".join(outcomes[item["task_id"]].get("material_conflicts") or [])
+                            or "检查没有列出具体冲突"
+                        )
+                        + "。请改正对应正文。"
                         if consistency["status"] == "conflict"
                         else "两份材料一致性检查尚未启动，请重试本地排队阶段。"
                         if consistency["status"] == "failed"
@@ -3538,7 +3575,7 @@ class ApplicationPipeline:
             if result["status"] == "running":
                 return
             if result["status"] not in {"complete", "partial", "no_matches"}:
-                self._stop(state, "needs_input", "邮件读取未完成，请查看本次读取原因。")
+                self._stop(state, "needs_input", _intake_stop(result))
                 return
             identifiers = self.intake.source_delivery(state["intake_run_id"])["application_ids"]
             if len(identifiers) > 10:
@@ -3810,7 +3847,11 @@ class ApplicationPipeline:
                     else "match_evidence_required",
                 )
                 self._stop(
-                    state, "needs_input", "当前岗位的资格或匹配依据需核验，其他岗位保持等待。"
+                    state,
+                    "needs_input",
+                    "当前岗位不满足硬条件：" + "；".join(item["mismatch"]) + "。其他岗位保持等待。"
+                    if not eligible and item.get("mismatch")
+                    else "当前岗位的 JD 分析没有得出匹配分，无法决定是否继续。其他岗位保持等待。",
                 )
                 return
             self._save(state)

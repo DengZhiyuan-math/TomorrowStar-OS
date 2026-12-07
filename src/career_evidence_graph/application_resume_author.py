@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from copy import deepcopy
 from pathlib import Path
 
@@ -18,9 +22,26 @@ from .codex_cli import run_codex_exec
 from .material_author import author_call, record_rejection
 from .validation.hashing import record_digest as digest
 
+# Concurrent experience writers per résumé (2026-12-01); a résumé has about seven.
+WRITERS = 4
+
 
 def _failure(code, message):
     return PortalDataError(code, message, 409)
+
+
+def _material_failure(scoped, requests):
+    """Name the experience and each missing fact the writer asked for (2026-11-28)."""
+    experience = scoped.get("assignment", {}).get("experience") or {}
+    title = experience.get("title") or experience.get("organization") or "这段经历"
+    asks = [str(row.get("detail") or "").strip().rstrip("。.") for row in requests or []]
+    asks = [ask for ask in asks if ask]
+    missing = "；".join(asks) if asks else "写作者没有说明缺哪项"
+    return _failure(
+        "resume_author_material_required",
+        f"「{title}」缺少写简历条目所需的事实：{missing}。"
+        "点继续会只用已有事实重写这一段，缺的内容不写进简历。",
+    )
 
 
 def _selected_view(context):
@@ -124,6 +145,81 @@ def _expanded_plan(original, choices, *, fixed=False, kept=None):
         for eid in order
     ]
     return plan
+
+
+# A capitalised term such as a tool, library or product name (``Qlib``, ``LightGBM``).
+_NAMED_TERM = re.compile(r"(?<![\w.])[A-Z][A-Za-z0-9+#]*[A-Za-z0-9+#](?![\w])")
+
+
+def _experience_text(assignment):
+    experience = assignment.get("experience") or {}
+    return " ".join(
+        [str(experience.get(key) or "") for key in ("title", "organization", "role")]
+        + [str(fact.get("text") or "") for fact in experience.get("facts") or []]
+    )
+
+
+def borrowed_points(plan, original):
+    """Points that name a term found only in another delivered experience's facts.
+
+    2026-11-28 (Vontobel): the planner dropped Volatility Wins and asked SmartOption to
+    show its Python, Qlib and LightGBM pipeline; SmartOption's writer had no such facts
+    and the job stopped for material.
+    """
+    texts = {row["experience_id"]: _experience_text(row) for row in original["assignments"]}
+    borrowed = {}
+    for row in plan["assignments"]:
+        own_text = texts.get(row["experience_id"], "")
+        own = set(re.findall(r"[a-z0-9+#]+", own_text.casefold()))
+        others = {
+            match.group(0).casefold()
+            for eid, text in texts.items()
+            if eid != row["experience_id"]
+            for match in _NAMED_TERM.finditer(text)
+        }
+        for point in row["writing_requirements"]:
+            # The point's first word is an instruction verb such as "Lead" or "Show".
+            body = point.split(" ", 1)[1] if " " in point else ""
+            terms = sorted(
+                {
+                    match.group(0)
+                    for match in _NAMED_TERM.finditer(body)
+                    if match.group(0).casefold() in others and match.group(0).casefold() not in own
+                }
+            )
+            if terms:
+                borrowed.setdefault(row["experience_id"], []).append((point, terms))
+    return borrowed
+
+
+def _require_own_points(plan, original, *, strip, kept=None):
+    """Refuse, or on the last attempt drop, points borrowed from another experience."""
+    borrowed = {
+        eid: rows
+        for eid, rows in borrowed_points(plan, original).items()
+        if eid not in (kept or {})
+    }
+    if not borrowed:
+        return []
+    if not strip:
+        raise ValueError(
+            "writing_requirements name facts this experience does not have; keep the "
+            "experience that owns them instead: "
+            + "; ".join(
+                f"{eid}: {', '.join(terms)} in {point!r}"
+                for eid, rows in borrowed.items()
+                for point, terms in rows
+            )
+        )
+    dropped = []
+    for row in plan["assignments"]:
+        points = {point for point, _ in borrowed.get(row["experience_id"], [])}
+        if points:
+            row["writing_requirements"] = [
+                point for point in row["writing_requirements"] if point not in points
+            ]
+            dropped.extend({"experience_id": row["experience_id"], "point": p} for p in points)
+    return dropped
 
 
 def _require_points(plan, kept=None):
@@ -380,6 +476,12 @@ def _execute_content_generation(
                     fixed=bool(context.get("user_selection")),
                     kept=context.get("kept_points"),
                 )
+                dropped = _require_own_points(
+                    plan, original, strip=attempt == 1, kept=context.get("kept_points")
+                )
+                if dropped:
+                    helper.atomic_write_json(call / "borrowed-points.json", {"dropped": dropped})
+                    print("resume_plan_borrowed_points_dropped: " + json.dumps(dropped), flush=True)
                 _require_points(plan, context.get("kept_points"))
                 repairs = repaired_global_refs(plan)
                 if repairs:
@@ -407,36 +509,65 @@ def _execute_content_generation(
             raise _failure("resume_plan_review_required", "简历选材和结构等你确认。")
     for _ in range(3):
         state = generation.generation_state(store, identifier)
-        for experience in state["experiences"]:
-            eid = experience["experience_id"]
-            if eid in state["completed_experience_ids"]:
-                continue
-            if state.get("fragment_status", {}).get(eid) == "needs_material":
-                raise _failure("resume_author_material_required", "简历经历需要补充重要事实。")
-            scoped = generation.writer_context(store, identifier, eid)
-            response, writer, call = _call(
-                store,
-                identifier,
-                "experience-" + digest(eid)[:16],
-                scoped,
-                scoped["output_schema"],
-                runner,
-                allow_calls,
-                admit_call,
-            )
+        pending = [
+            experience["experience_id"]
+            for experience in state["experiences"]
+            if experience["experience_id"] not in state["completed_experience_ids"]
+        ]
+        # A stored material request is the user's Continue: the writer is asked again
+        # and told to write from the facts it has (2026-11-28).
+        contexts = {eid: generation.writer_context(store, identifier, eid) for eid in pending}
+
+        failed = threading.Event()
+
+        def write(eid, scoped, failed=failed):
+            if failed.is_set():
+                raise _failure("resume_author_paused", "前一段经历写作未完成，后续调用未启动。")
             try:
-                submitted = generation.submit_fragment(
+                answer = _call(
                     store,
                     identifier,
-                    eid,
-                    input_revision=scoped["input_revision"],
-                    writer_id=writer,
-                    content_fragment=response,
+                    "experience-" + digest(eid)[:16],
+                    scoped,
+                    scoped["output_schema"],
+                    runner,
+                    allow_calls,
+                    admit_call,
                 )
-            except (PortalDataError, ValueError, TypeError, KeyError) as error:
-                _rejected(call, error)
-            if submitted.get("fragment_status", {}).get(eid) == "needs_material":
-                raise _failure("resume_author_material_required", "简历经历需要补充重要事实。")
+            except BaseException:
+                failed.set()
+                raise
+            # A material request stops the job at submission; later writers wait for it.
+            if isinstance(answer[0], dict) and answer[0].get("status") == "needs_material":
+                failed.set()
+            return answer
+
+        # 2026-12-01: each writer has its own assignment revision and identity, so up to
+        # WRITERS calls run at once; fragments are still submitted in plan order. After a
+        # failure, calls not yet started do not start; answers of running ones stay on disk
+        # for the next Continue.
+        pool = ThreadPoolExecutor(max_workers=max(1, min(WRITERS, len(pending))))
+        try:
+            calls = [pool.submit(copy_context().run, write, eid, contexts[eid]) for eid in pending]
+            for eid, future in zip(pending, calls, strict=True):
+                response, writer, call = future.result()
+                try:
+                    submitted = generation.submit_fragment(
+                        store,
+                        identifier,
+                        eid,
+                        input_revision=contexts[eid]["input_revision"],
+                        writer_id=writer,
+                        content_fragment=response,
+                    )
+                except (PortalDataError, ValueError, TypeError, KeyError) as error:
+                    _rejected(call, error)
+                if submitted.get("fragment_status", {}).get(eid) == "needs_material":
+                    raise _material_failure(
+                        contexts[eid], submitted.get("material_requests", {}).get(eid)
+                    )
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
         state = generation.generation_state(store, identifier)
         # 2026-11-12 (user decision): a high-value job's drafted bullets wait for the
         # user before the résumé is assembled, reviewed and generated.

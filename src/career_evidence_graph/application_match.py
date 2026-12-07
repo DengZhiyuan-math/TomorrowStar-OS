@@ -1825,6 +1825,36 @@ def analyze_job(
     )
 
 
+_RETRIEVAL_GAPS = {
+    "structured_import_pending": "有一份资料改动后还没整理进经历记录",
+    "import_pending": "还没导入完成",
+}
+
+
+def retrieval_gap(directory):
+    """Which career records a stopped read could not use, for the user, or None.
+
+    2026-11-29, Apple: the queue showed only "retrieval_execution_incomplete"
+    while the attempt recorded which experience held unimported material.
+    """
+    path = Path(directory) / "retrieval-execution.json"
+    try:
+        record = None if path.is_symlink() else json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("status") != "execution_incomplete":
+        return None
+    gaps = []
+    for failure in record.get("failures") or []:
+        title = failure.get("title") or "一段经历"
+        gap = f"「{title}」{_RETRIEVAL_GAPS.get(failure.get('status'), '的资料读不到')}"
+        if gap not in gaps:
+            gaps.append(gap)
+    if record.get("candidate_id"):
+        gaps.append("一段经历在目录里没有可读的正文")
+    return "职业库资料没读完：" + "；".join(gaps) if gaps else None
+
+
 class Analysis:
     """Own attempt references and recovery while retaining the original evidence layout."""
 
@@ -2041,8 +2071,9 @@ class Analysis:
         return model_call.ended_without_answer(self._directory(attempt_id))
 
     def failure_reason(self, attempt_id):
-        """What the ended attempt's failed model call said, for the user, or None."""
-        return model_call.failure_reason(self._directory(attempt_id))
+        """Why the ended attempt stopped, for the user, or None."""
+        directory = self._directory(attempt_id)
+        return retrieval_gap(directory) or model_call.failure_reason(directory)
 
     def _dispatch_stop(self, attempt_id):
         directory = self._directory(attempt_id)

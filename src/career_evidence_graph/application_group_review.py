@@ -770,7 +770,7 @@ def validate(store, draft):
     ):
         raise ValueError("Grouped session changed")
     root_raw = json.loads(
-        store._read_version_file(session["root_draft_id"], "draft.json", 2 * 1024 * 1024)
+        store._read_version_file(session["root_draft_id"], "draft.json", 32 * 1024 * 1024)
     )
     if root_raw.get("group_session") or root_raw.get("origin") != "generated_latex":
         raise ValueError("Grouped generation root changed")

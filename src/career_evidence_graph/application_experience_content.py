@@ -34,7 +34,12 @@ WRITER_INSTRUCTIONS = (
     "Keep roles, result numbers, responsibility and status. "
     + PADDING_RULE
     + "Use per-item fact_refs or inference_refs. "
-    "Use needs_material with located requests for missing facts. "
+    "Write from the facts you have and leave out any point they do not support. Return "
+    "needs_material only when not one item for this job can be written from them; then "
+    "give each request's detail as one sentence in simplified Chinese that names the "
+    "missing fact and the item it would support, never a request to confirm a recorded fact. "
+    "When declined_material is present, the user continued without adding those facts: "
+    "write the items from the delivered facts and leave those points out. "
     "Items are the bullets under this experience's heading; the program already prints its "
     "title, organization, role, location and dates, so never repeat them as items. "
     f"Write at most {MAX_EXPERIENCE_ITEMS} items: choose the facts that matter most for this "
@@ -269,6 +274,12 @@ def writer_context(state, experience_id):
         "retained_structure_protected": experience_id
         in state["payload"].get("retained_protected_scopes", []),
         "review_feedback": deepcopy(state.get("writer_feedback", {}).get(experience_id)),
+        **(
+            {"declined_material": deepcopy(declined["content_fragment"]["requests"])}
+            if (declined := state["fragments"].get(experience_id) or {}).get("status")
+            == "needs_material"
+            else {}
+        ),
         **(
             {"user_feedback": list(state["wording_feedback"][experience_id])}
             if state.get("wording_feedback", {}).get(experience_id)

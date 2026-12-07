@@ -502,6 +502,10 @@ def generation_context(store, identifier):
             + " keep the experience with the deepest evidence of it, not merely one that"
             + " touches it, and its writing_requirements lead with those facts; a kept"
             + " experience's points leave out facts that support no requirement."
+            # 2026-11-28 (Vontobel): Volatility Wins' Qlib/LightGBM pipeline was put under
+            # SmartOption, which has no such facts.
+            + " Each experience's writing_requirements name only that experience's own"
+            + " delivered facts; to use facts another experience holds, keep that experience."
             # 2026-11-04: a planner cited a dropped experience's fact, then a mis-copied ID.
             + " headline, summary and skills may cite only the allowed_fact_refs and"
             + " allowed_inference_refs of the assignments you keep; copy each ID exactly."

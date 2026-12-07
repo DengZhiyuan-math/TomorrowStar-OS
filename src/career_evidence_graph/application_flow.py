@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
-import marshal
+import json
 import queue
 import re
 import shutil
@@ -332,7 +332,10 @@ def _preparation_progress(task, analysis):
         "resume_author_no_answer",
     }:
         status, reason = "waiting", "resume_author_input_required"
-        message = "简历写作需要处理对应经历，已保留完成片段和原稿。"
+        message = resume.get("error_message") or "简历写作停在一段经历上，已保留完成片段和原稿。"
+        if resume["error_code"] == "resume_author_material_required":
+            # 2026-11-28: Continue rewrites the stopped experience from its existing facts.
+            continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
         if resume["error_code"] == "resume_author_no_answer":
             message = "简历写作的模型调用没有返回结果，已保留完成片段；点继续只重发这一次调用。"
             continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
@@ -387,6 +390,20 @@ def _preparation_progress(task, analysis):
         and resume.get("error_code") != "resume_author_paused"
     ):
         status, reason = "failed", "material_result_unknown"
+        # 2026-11-28: name the failed part and its saved reason.
+        label, part = next(
+            (label, part)
+            for label, part in (
+                ("简历 PDF 导出", export),
+                ("求职信写作", letter),
+                ("求职信 PDF 导出", letter_export),
+                ("简历写作", resume),
+            )
+            if part.get("status") == "failed"
+        )
+        message = f"{label}失败：" + (
+            part.get("error_message") or f"错误代码 {part.get('error_code') or '未记录'}"
+        )
     elif task.get("experience_handoff") and task["status"] == "needs_input":
         status, reason = "running", "codex_resume_required"
     elif any(
@@ -541,6 +558,50 @@ LETTER_CONTINUATIONS = frozenset({"letter_generation_failed", "letter_generation
 TASK_BRIEF_KEYS = frozenset({"id", "revision", "application_id", "status"})
 
 
+class _TaskFile:
+    """One task revision file: its small part as JSON text and its result bodies.
+
+    ``task()`` gives a fresh copy of everything except ``artifacts[i]["result"]``,
+    which is shared: no caller changes a saved result in place (2026-12-01). The
+    small part is about 6% of the file, so a copy costs a fraction of a parse.
+    """
+
+    __slots__ = ("identity", "_small", "_results")
+
+    def __init__(self, identity, task):
+        self.identity = identity
+        self._small, self._results = self._split(task)
+
+    @staticmethod
+    def _split(task):
+        artifacts = task.get("artifacts")
+        if not isinstance(artifacts, list):
+            return json.dumps(task, ensure_ascii=False), {}
+        results, small = {}, []
+        for index, artifact in enumerate(artifacts):
+            if isinstance(artifact, dict) and "result" in artifact:
+                results[index] = artifact["result"]
+                # Key order is kept: the body is put back in the same place.
+                artifact = {k: (None if k == "result" else v) for k, v in artifact.items()}
+            small.append(artifact)
+        return json.dumps({**task, "artifacts": small}, ensure_ascii=False), results
+
+    def task(self):
+        task = json.loads(self._small)
+        for index, result in self._results.items():
+            task["artifacts"][index]["result"] = result
+        return task
+
+    def same(self, task):
+        """Equal small part, and each result body is the very object this file holds."""
+        small, results = self._split(task)
+        return (
+            results.keys() == self._results.keys()
+            and all(results[index] is self._results[index] for index in results)
+            and small == self._small
+        )
+
+
 class ApplicationFlowService:
     """One job runner, with independently retained authors for the current job."""
 
@@ -566,8 +627,9 @@ class ApplicationFlowService:
         self._shared = None
         # Task files whose digest this process verified or wrote, by file identity.
         self._verified_tasks = set()
-        # Verified task files as (file identity, marshal digest), by path (2026-11-24).
-        self._task_marks = {}
+        # Each read task revision file, split once into its small part and its result
+        # bodies (_TaskFile), by path (2026-12-01).
+        self._task_files = {}
         self._stored_format = None
         self.callbacks = dict(callbacks or {})
         self.input_provider = input_provider
@@ -651,7 +713,7 @@ class ApplicationFlowService:
     def _load(self, read=None):
         # 2026-11-24: name the whole-record reads and writes in long lock holds.
         with lock_step("flow_load"):
-            return self._load_record(read)
+            return self._load_record(read or self._read_task_file)
 
     def _load_record(self, read=None):
         if self.path.is_symlink():
@@ -779,33 +841,37 @@ class ApplicationFlowService:
         return (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
 
     def _read_task_file(self, path):
-        """One task revision file, its digest checked once per file identity.
+        """A fresh, mutable copy of one task revision; its file is parsed once.
 
-        2026-11-24: _save re-digested every task (3 s for 761 MB) under the shared
-        lock. A verified file's marshal digest lets _save recognise an unchanged task
-        cheaply; only the 32-byte digest is kept, since holding the files' bytes
-        (868 MB) pushed the 16 GB host into swap and loads took 21 s.
+        2026-12-01: every write lock hold re-parsed all current task files (1.4 GB,
+        10–17 s), leaving the lock held for about 80% of a job's preparation. Artifact
+        result bodies are 94% of those bytes and are never changed in place, so each
+        file is split once (_TaskFile): every read parses only the small part again
+        and shares the result bodies. The digest is still checked once per file
+        identity.
         """
-        key = self._file_identity(path)
+        identity = self._file_identity(path)
+        cached = self._task_files.get(str(path))
+        if cached is not None and cached.identity == identity:
+            return cached.task()
         task = helper.read_json_object(path, "application flow task")
-        if key not in self._verified_tasks:
+        if identity not in self._verified_tasks:
             if task.get("revision") != digest({k: v for k, v in task.items() if k != "revision"}):
                 raise ValueError("task file differs from its revision")
-            self._verified_tasks.add(key)
-        mark = self._task_marks.get(str(path))
-        if mark is None or mark[0] != key:
-            self._task_marks[str(path)] = (key, hashlib.sha256(marshal.dumps(task, 2)).digest())
+            self._verified_tasks.add(identity)
+        self._task_files[str(path)] = _TaskFile(identity, task)
         return task
 
     def _unchanged(self, path, task):
         """Whether ``task`` equals the verified revision file at ``path`` (no digest)."""
-        mark = self._task_marks.get(str(path))
-        if mark is None:
-            return False
+        cached = self._task_files.get(str(path))
         try:
-            same = hashlib.sha256(marshal.dumps(task, 2)).digest() == mark[1]
-            return same and self._file_identity(path) == mark[0]
-        except (ValueError, OSError):
+            return (
+                cached is not None
+                and cached.identity == self._file_identity(path)
+                and cached.same(task)
+            )
+        except (ValueError, TypeError, OSError):
             return False
 
     def adopted_artifact(self, stage, identifier, *, kind=None):
@@ -862,6 +928,8 @@ class ApplicationFlowService:
             if not path.exists():
                 helper.atomic_write_json(path, task)
                 self._verified_tasks.add(self._file_identity(path))
+                if folder == "snapshots":
+                    self._task_files[str(path)] = _TaskFile(self._file_identity(path), task)
             elif (
                 self._file_identity(path) not in self._verified_tasks
                 and helper.read_json_object(path, "historical application flow") != task
@@ -871,7 +939,7 @@ class ApplicationFlowService:
             str(self.root / folder / task["id"] / f"{task['revision']}.json")
             for folder, task in records
         }
-        self._task_marks = {p: v for p, v in self._task_marks.items() if p in current}
+        self._task_files = {p: v for p, v in self._task_files.items() if p in current}
         # 2026-11-09: flow.json names the task revision files instead of repeating them.
         from .application_flow_store import index_for
 
@@ -1023,7 +1091,7 @@ class ApplicationFlowService:
 
     def reuses_base_sources(self, application_id, base_revision, *, state=None):
         """Whether retained materials stay bound to the unsupplemented career sources."""
-        task = latest_preparation_task((state or self._load())["tasks"], application_id)
+        task = latest_preparation_task((state or self._load_shared())["tasks"], application_id)
         # Supplemental matching facts do not rewrite unchanged retained materials.
         return bool(
             task
@@ -1035,7 +1103,7 @@ class ApplicationFlowService:
     def ready_cover_letter_content(self, application_id, analysis_id):
         """The latest ready letter content for the same job analysis, if any."""
         with self.applications.write_lock():
-            for task in reversed(self._load()["tasks"]):
+            for task in reversed(self._load_shared()["tasks"]):
                 if (
                     task["application_id"] == application_id
                     and task.get("analysis_id") == analysis_id
@@ -1049,7 +1117,7 @@ class ApplicationFlowService:
     def adopted_resume_content(self, task_id):
         """The adopted resume content of one task, for its sibling letter."""
         with self.applications.write_lock():
-            current = self._task(self._load(), task_id)
+            current = self._task(self._load_shared(), task_id)
             return next(
                 (
                     deepcopy(row["result"]["resume_content"])
@@ -1503,7 +1571,7 @@ class ApplicationFlowService:
         previous = options.pop("resume_from", None)
         intent = _read(directory.parent / "intent.json")
         with self.applications.write_lock():
-            task = deepcopy(self._task(self._load(), intent["task_id"]))
+            task = deepcopy(self._task(self._load_shared(), intent["task_id"]))
         return self.analysis.prepare_refresh(
             application,
             self._analysis_sources(),
@@ -1522,7 +1590,7 @@ class ApplicationFlowService:
             return False
         try:
             with self.applications.write_lock():
-                state = self._load()
+                state = self._load_shared()
                 task = self._task(state, expected["id"])
                 if (
                     self._closed.is_set()
@@ -1637,7 +1705,7 @@ class ApplicationFlowService:
 
     def _fresh(self, task, *, stage=None):
         if self.preparation_only:
-            latest = latest_preparation_task(self._load()["tasks"], task["application_id"])
+            latest = latest_preparation_task(self._load_shared()["tasks"], task["application_id"])
             if (
                 latest is None
                 or latest["id"] != task["id"]
@@ -5768,7 +5836,9 @@ class ApplicationFlowService:
             return False
         try:
             with self.applications.write_lock():
-                state = self._load()
+                # Read-only: the shared parse, not a full reload (2026-12-01: each author
+                # call held the lock ~13 s re-parsing 1.4 GB of unchanged task files).
+                state = self._load_shared()
                 task = self._task(state, expected["id"])
                 current = task["stages"].get(stage, {})
                 if (
@@ -5803,7 +5873,7 @@ class ApplicationFlowService:
         """What the user reviews of the résumé plan now, or None while it is planned."""
         from .application_experience_latex import plan_review
 
-        handoff = self._task(self._load(), task_id).get("experience_handoff") or {}
+        handoff = self._task(self._load_shared(), task_id).get("experience_handoff") or {}
         return plan_review(self._materials, handoff["id"]) if handoff.get("id") else None
 
     def select_resume_experiences(self, task_id, evidence, experiences):
@@ -5833,7 +5903,7 @@ class ApplicationFlowService:
         return permit is not None and permit(task["id"]) is True
 
     def _handoff_id(self, task_id):
-        handoff = self._task(self._load(), task_id).get("experience_handoff") or {}
+        handoff = self._task(self._load_shared(), task_id).get("experience_handoff") or {}
         if not handoff.get("id"):
             raise PortalDataError("resume_wording_unavailable", "当前岗位没有简历写作交付。", 409)
         return handoff["id"]
@@ -5927,7 +5997,7 @@ class ApplicationFlowService:
 
     def material_consistency_outcome(self, task_id):
         with self.applications.write_lock():
-            task = self._task(self._load(), task_id)
+            task = self._task(self._load_shared(), task_id)
             return deepcopy(task.get("material_consistency") or {"status": "not_started"})
 
     def material_outcomes(self, task_ids):
@@ -5940,6 +6010,10 @@ class ApplicationFlowService:
                     "letter": task["stages"].get("letter", {}).get("status", "not_started"),
                     "material_consistency": (task.get("material_consistency") or {}).get(
                         "status", "not_started"
+                    ),
+                    "material_conflicts": list(
+                        ((task.get("material_consistency") or {}).get("result") or {}).get("issues")
+                        or []
                     ),
                     "paused_letter_retry": task["stages"]
                     .get("letter", {})
@@ -6241,9 +6315,13 @@ class ApplicationFlowService:
                         "resume_author_paused",
                         "resume_author_failed",
                         "resume_author_no_answer",
+                        # 2026-11-28: Continue rewrites the stopped experience from its facts.
+                        "resume_author_material_required",
                         "resume_latex_invalid",
                         # 2026-11-16 (Roche): an App restart stopped the writing.
                         "flow_interrupted",
+                        # 2026-12-06 (Capstone): an unreadable draft checkpoint.
+                        "resume_draft_invalid",
                         # 2026-11-12: a reviewed plan resumes its own unadopted handoff.
                         "resume_plan_review_required",
                         "resume_wording_review_required",
@@ -6251,8 +6329,11 @@ class ApplicationFlowService:
                     and retry
                 )
             ):
+                why = current.get("error_message") or current.get("error_code") or "原因未记录"
                 raise PortalDataError(
-                    "flow_generation_not_adopted", "经历写作尚未采用，请先完成或核验原交付。", 409
+                    "flow_generation_not_adopted",
+                    f"简历的经历还没写完，这种停止不能直接重写：上次停在“{why}”。已写好的部分保留。",
+                    409,
                 )
             if fixed_writing is not None and self.preparation_only:
                 from .application_draft import resume_language_policy

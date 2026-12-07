@@ -875,7 +875,7 @@
       mailProgress.append(node("p", "", `待处理岗位 ${progress.pending_candidates || 0} · 未完整邮件 ${progress.incomplete_messages || 0} · 未读邮件 ${progress.unread_messages || 0}`));
       mailProgress.append(node("p", "", `岗位来源：已完成 ${progress.source_complete || 0} · 失败 ${progress.source_failed || 0} · 待核验 ${progress.source_needs_recheck || 0}`));
       mailProgress.append(node("p", "", progress.has_more ? "仍有后续页，请明确继续读取。" : "暂无后续页记录。"));
-      if (progress.range_incomplete || progress.incomplete_messages || progress.unread_messages) mailProgress.append(node("p", "flow-error", "当前读取范围尚未完整核验，未完整邮件与未读范围仍待处理。"));
+      if (progress.range_incomplete || progress.incomplete_messages || progress.unread_messages) mailProgress.append(node("p", "flow-error", `这次读取范围还没读全：${[progress.incomplete_messages ? `${progress.incomplete_messages} 封邮件没读完整` : "", progress.unread_messages ? `${progress.unread_messages} 封邮件未读取` : "", progress.range_incomplete ? "读取范围没有走到底" : ""].filter(Boolean).join("，")}。`));
       if (failed) mailProgress.append(node("p", "flow-error", accountChanged ? "账号已变化，旧读取范围不能续读；请重新刷新推荐建立新范围。" : "读取尚未完成，已读结果保留；可在连接恢复后明确继续读取。"));
     }
     const openedSources = new Set([...recommendationSettings.querySelectorAll("details[data-recommendation][open]")].map(item => item.dataset.recommendation));
@@ -2007,7 +2007,10 @@
       diagnostics.append(prepare);
       if (!enabled) panel.append(node("p", "flow-muted", "填写服务尚未连接。你仍可分析与预览已保存的材料。"));
       if (!application?.url) panel.append(node("p", "flow-muted", "填写前请在岗位详情补齐申请链接，再同步最新输入。"));
-      if (eligibility === "conflict") panel.append(node("p", "flow-error", "硬条件存在冲突，不能启动填写。"));
+      if (eligibility === "conflict") {
+        const unmet = (flow.active_explanation?.qualification?.conditions || []).filter(row => row.status === "conflict").map(row => row.text).filter(Boolean);
+        panel.append(node("p", "flow-error", unmet.length ? `不满足硬条件，不能启动填写：${unmet.join("；")}` : "硬条件存在冲突，不能启动填写。"));
+      }
     } else {
       const state = flow.worker;
       if (!state?.enabled) { panel.append(node("p", "flow-error", state?.message || "填写状态尚不能核验。请保留原任务和页面，重新读取状态。"), diagnostics); current.append(panel); return; }

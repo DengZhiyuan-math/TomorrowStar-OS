@@ -268,3 +268,29 @@ def test_incomplete_selected_read_is_a_known_failure_that_allows_a_retry(canonic
         root, runner=RecordedPipeline([requirement("Interdisciplinary research")]), **options
     )
     assert retry.prepare(APPLICATION, snapshot, request_id="2" * 32)["status"] == "complete"
+
+
+def test_a_stopped_read_names_the_experience_it_could_not_use(tmp_path):
+    from career_evidence_graph.application_match import retrieval_gap
+
+    (tmp_path / "retrieval-execution.json").write_text(
+        json.dumps(
+            {
+                "status": "execution_incomplete",
+                "phase": "selected_bodies",
+                "failures": [
+                    {
+                        "candidate_id": "exp-1",
+                        "title": "Connectomics Research Internship at ZeQome",
+                        "status": "structured_import_pending",
+                    },
+                    {"candidate_id": "exp-2", "status": "unavailable"},
+                ],
+            }
+        )
+    )
+    assert retrieval_gap(tmp_path) == (
+        "职业库资料没读完：「Connectomics Research Internship at ZeQome」"
+        "有一份资料改动后还没整理进经历记录；「一段经历」的资料读不到"
+    )
+    assert retrieval_gap(tmp_path / "missing") is None

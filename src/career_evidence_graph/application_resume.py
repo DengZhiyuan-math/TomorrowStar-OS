@@ -2941,7 +2941,7 @@ class ApplicationResumeStore:
 
     def _validated_draft_document(self, identifier, context):
         try:
-            raw = self._read_version_file(identifier, "draft.json", 2 * 1024 * 1024)
+            raw = self._read_version_file(identifier, "draft.json", 32 * 1024 * 1024)
             integrity = json.loads(
                 self._read_version_file(identifier, "draft-integrity.json", 4096)
             )
