@@ -183,8 +183,12 @@ SETUP:
 
 Browser: use the user's everyday Google Chrome. When page_opened is true, the program
 has just opened job_url in the frontmost Chrome tab: start there, without typing the
-URL. Otherwise, if a Chrome tab already shows this job's application form, continue
-there; else open a new tab at job_url. Leave the user's other tabs and other apps
+URL. Otherwise first check every Chrome window's tabs for this job on the same site:
+its posting, its form, or a sign-in or start page of its application. Continue in
+that tab, preferring one that is signed in or already shows the form; the user may
+have just signed in there. Open a new tab at job_url only when no such tab exists
+(2026-12-07: a CommBank fill opened a fresh sign-in page beside the user's
+signed-in form). Leave the user's other tabs and other apps
 alone. Work at a normal pace; wait only for pages to load.
 
 """
