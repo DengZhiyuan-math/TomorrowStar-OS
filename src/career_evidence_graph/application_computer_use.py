@@ -218,9 +218,16 @@ _FILL_RULES = """Fill every field of the application form, across its steps:
 - When a field states or enforces a length limit, shorten your text to fit it
   without changing its facts, and check that no length error remains.
 - Skip any "autofill from resume" helper.
+- Open the form yourself: on a job posting or a "Start Your Application" page, click
+  the button that opens a blank form, such as Apply, Apply Now or Apply Manually
+  (not Autofill with Resume or Use My Last Application). Opening the form sends
+  nothing (2026-12-07: Workday fills stopped there and waited for the user).
+- An account the user signed in to is the user's own. When the portal fills or
+  locks the email from that account and it differs from confirmed_answers, keep
+  it and fill the rest; this is no reason to stop.
 
-Never click Submit, Apply, Send or any button that sends the application, and never
-press Return inside a form field. Do not sign in or create an account: if the
+Never click Submit, Send or any button that sends the finished application, and
+never press Return inside a form field. Do not sign in or create an account: if the
 application asks for one, stop and report needs_user naming the sign-in, so the user
 signs in and the fill continues. Do not solve a CAPTCHA or verification: if one
 blocks the form, stop and report needs_user.
