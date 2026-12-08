@@ -410,14 +410,15 @@ def test_a_job_matching_a_linkless_application_is_skipped_without_stopping(
     assert len(flow.applications.list_applications()) == 1
 
 
-def test_a_closed_posting_leaves_unrecorded_and_easy_apply_with_its_reason(
+def test_a_closed_posting_leaves_unrecorded_and_easy_apply_stays_queued(
     queue_environment, monkeypatch
 ):
     from career_evidence_graph import job_listing_links
 
-    # Decided 2026-10-31: a LinkedIn job is read once before matching; an Easy Apply
-    # one keeps LinkedIn and is set aside. 2026-11-05: a closed posting creates no
-    # application record and is not listed; the queue still never picks it again.
+    # Decided 2026-10-31: a LinkedIn job is read once before matching. 2026-12-08: an
+    # Easy Apply one keeps LinkedIn and is filled there, not set aside. 2026-11-05: a
+    # closed posting creates no application record and is not listed; the queue still
+    # never picks it again.
     pipeline, flow, intake, _worker, _reads, _fetches, _messages = queue_environment
     statuses = {"10000": ("closed", None), "10001": ("easy_apply", None)}
     monkeypatch.setattr(
@@ -436,15 +437,17 @@ def test_a_closed_posting_leaves_unrecorded_and_easy_apply_with_its_reason(
     assert filling["closed_postings"] == [closed]
     assert closed not in {row["recommendation_id"] for row in filling["items"]}
     assert closed not in {row["id"] for row in filling["pending_recommendations"]}
-    skipped = [row for row in filling["items"] if row["status"] == "skipped"]
-    assert [row["reason"] for row in skipped] == ["easy_apply_only"]
-    created = {row["id"] for row in flow.applications.list_applications()} - before
-    assert skipped[0]["application_id"] in created
+    assert not [row for row in filling["items"] if row["status"] == "skipped"]
+    easy = next(
+        row
+        for row in flow.applications.list_applications()
+        if row["id"] not in before and row["url"].rstrip("/").endswith("10001")
+    )
+    assert easy["status"] == "drafting"
     assert all(
         not row["url"].rstrip("/").endswith("10000")
         for row in flow.applications.list_applications()
     )
-    assert flow.applications.get_application(skipped[0]["application_id"])["status"] == "drafting"
 
 
 def test_a_removed_or_already_recorded_job_leaves_before_any_analysis(

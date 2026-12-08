@@ -226,6 +226,9 @@ _FILL_RULES = """Fill every field of the application form, across its steps:
   the button that opens a blank form, such as Apply, Apply Now or Apply Manually
   (not Autofill with Resume or Use My Last Application). Opening the form sends
   nothing (2026-12-07: Workday fills stopped there and waited for the user).
+- A LinkedIn Easy Apply job is filled on LinkedIn (2026-12-08, user decision):
+  click Easy Apply, fill each step and move on with Next or Review; stop on the
+  last step and leave "Submit application" for the user.
 - An account the user signed in to is the user's own. When the portal fills or
   locks the email from that account and it differs from confirmed_answers, keep
   it and fill the rest; this is no reason to stop.

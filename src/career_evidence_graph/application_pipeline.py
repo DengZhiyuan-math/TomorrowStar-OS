@@ -2912,9 +2912,10 @@ class ApplicationPipeline:
     def _check_posting(self, state, item, application):
         """Read a LinkedIn job once before matching (decided 2026-10-31).
 
-        A closed posting is marked closed and an Easy Apply or Indeed Apply one keeps
-        its job board; each leaves the queue with its reason. An open one moves to the
-        employer's page, and leaves as not found when that page says the job is gone.
+        A closed posting is marked closed and an Indeed Apply one keeps its job
+        board; each leaves the queue with its reason. An Easy Apply one stays. An
+        open one moves to the employer's page, and leaves as not found when that page
+        says the job is gone.
         Returns the application to continue with, or None when the job was left.
         """
         from .efinancialcareers_job_source import internal_apply
@@ -2951,12 +2952,8 @@ class ApplicationPipeline:
                 "status": "closed",
                 "next_action": f"领英显示岗位已停止招聘（{today} 自动核对）。",
             }
-        elif status == "easy_apply":
-            reason = "easy_apply_only"
-            changes = {
-                "next_action": "只能在领英站内申请（Easy Apply），自动流程不能填写；"
-                "需要时请自己在领英投递。"
-            }
+        # 2026-12-08 (user decision): an Easy Apply job stays in the queue and is
+        # filled on its LinkedIn page through Computer Use.
         elif status == "indeed_apply":
             reason = "indeed_apply_only"
             changes = {
