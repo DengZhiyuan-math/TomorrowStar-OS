@@ -35,7 +35,24 @@ _PAGE_JS = """() => {
     label: control.getAttribute('aria-label') || '',
     href: control.getAttribute('href') || '',
   })).filter(control => /apply|bewerb/i.test(control.label + ' ' + control.text.slice(0, 30)));
-  return {top: lines.slice(0, 12), description: block ? block.innerText : '', apply};
+  const missing = /Page not found/.test(main.innerText);
+  // 2026-12-08: signed out, LinkedIn serves its public page: no "About the job"
+  // heading, the top card in named elements, the route in the button's tracking name.
+  const markup = document.querySelector('.show-more-less-html__markup');
+  const card = name => (document.querySelector(name) || {innerText: ''}).innerText.trim();
+  if (!block && markup && card('.top-card-layout__title')) {
+    const route = Array.from(document.querySelectorAll('.apply-button')).map(control => ({
+      text: /onsite/.test(control.getAttribute('data-tracking-control-name') || '')
+        ? 'Easy Apply' : control.innerText.trim(),
+      label: /offsite/.test(control.getAttribute('data-tracking-control-name') || '')
+        ? 'Apply on company website' : '',
+      href: control.getAttribute('href') || '',
+    }));
+    const top = [card('.topcard__org-name-link'), card('.top-card-layout__title'),
+      card('.topcard__flavor--bullet')];
+    return {top, description: markup.innerText, apply: route, missing};
+  }
+  return {top: lines.slice(0, 12), description: block ? block.innerText : '', apply, missing};
 }"""
 
 
@@ -73,7 +90,8 @@ def read_linkedin_job(url, *, read=None) -> dict:
 def linkedin_capture(capture: dict, page: dict) -> dict:
     """Turn what the job page showed into a receipt; an unreadable page stays one."""
     top = [str(line) for line in page.get("top") or []]
-    if any("No longer accepting applications" in line for line in top):
+    # A removed posting shows LinkedIn's "Page not found" (2026-12-08).
+    if page.get("missing") or any("No longer accepting applications" in line for line in top):
         return _finish(capture | {"acquisition_status": "expired"})
     description = _text(str(page.get("description") or ""))
     description = description.removeprefix("About the job").strip()
@@ -141,8 +159,9 @@ def _read_in_browser(url: str) -> dict:
             page.goto(url, wait_until="domcontentloaded", timeout=60_000)
             with suppress(TimeoutError):
                 page.wait_for_function(
-                    "() => /About the job|No longer accepting applications/"
-                    ".test((document.querySelector('main') || document.body).innerText)",
+                    "() => document.querySelector('.show-more-less-html__markup') || "
+                    "/About the job|No longer accepting applications|Page not found/"
+                    ".test((document.querySelector('main') || document.body || {}).innerText)",
                     timeout=PAGE_WAIT_MS,
                 )
             return page.evaluate(_PAGE_JS)

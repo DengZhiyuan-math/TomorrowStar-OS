@@ -41,6 +41,8 @@ def test_easy_apply_closed_and_unreadable_pages_keep_their_meaning():
     assert saved_posting(easy["job_fields"]) == ("easy_apply", None)
     closed = page(top=["Synthetic AG", "ML Engineer", "No longer accepting applications"])
     assert read_linkedin_job(URL, read=lambda _url: closed)["acquisition_status"] == "expired"
+    removed = {"top": ["選擇語言"], "description": "", "missing": True}
+    assert read_linkedin_job(URL, read=lambda _url: removed)["acquisition_status"] == "expired"
     blank = read_linkedin_job(URL, read=lambda _url: {"top": [], "description": ""})
     assert blank["jd_completeness"] == "unknown" and blank["acquisition_status"] == "unavailable"
 
