@@ -69,6 +69,7 @@ Historical record remains intact.
 def test_reads_existing_hermes_format_and_ignores_nonapplication(tracker: ApplicationStore) -> None:
     path = legacy_note(tracker)
     (tracker.root / "readme.md").write_text("---\ntype: help\n---\n# Guide\n")
+    (tracker.root / "plain.md").write_text("# A note without properties\n\nText.\n")
     items = tracker.list_applications()
     assert len(items) == 1
     row = items[0]

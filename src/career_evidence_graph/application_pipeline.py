@@ -342,23 +342,17 @@ class ApplicationPipeline:
                     else {}
                 )
             except (OSError, PortalDataError):
-                # An unrelated malformed legacy note need not hide readable labels.
-                applications = None
+                # 2026-12-08: one unreadable note made a full scan per item (minutes
+                # under the guard, so Skip waited); items keep recommendation labels.
+                applications = {}
             for item in state["items"]:
-                try:
-                    application = (
-                        applications.get(item["application_id"])
-                        if applications is not None
-                        else self.flow.applications.get_application(item["application_id"])
+                application = applications.get(item["application_id"])
+                if application is not None:
+                    item.update(
+                        company=application["company"], role_title=application["role_title"]
                     )
-                    if application is not None:
-                        item.update(
-                            company=application["company"], role_title=application["role_title"]
-                        )
-                        if application.get("target_company") == "target":
-                            item["target_company"] = True
-                except PortalDataError:
-                    pass
+                    if application.get("target_company") == "target":
+                        item["target_company"] = True
             try:
                 retained_recommendations = {
                     item.get("recommendation_id") for item in state["items"]

@@ -166,7 +166,9 @@ def _parse_note(raw: bytes) -> tuple[list[str], int, dict[str, object]]:
         raise PortalDataError("invalid-note", "记录不是有效的 UTF-8 文件。") from exc
     lines = text.splitlines(keepends=True)
     if not lines or lines[0].strip() != "---":
-        raise PortalDataError("invalid-note", "记录缺少应用属性。")
+        # 2026-12-08: a plain note with no properties (another tool's Google record)
+        # is not an application; failing on it stopped the whole queue.
+        raise PortalDataError("not-application", "文件不是投递记录。")
     end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
     if end is None:
         raise PortalDataError("invalid-note", "记录属性没有正确结束。")
