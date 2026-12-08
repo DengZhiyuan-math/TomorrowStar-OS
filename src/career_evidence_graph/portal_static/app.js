@@ -203,7 +203,8 @@ function populateFilters() {
   fillSelect($("evidence-status-filter"), [...new Set(data.evidence.map((item) => item.status).filter(Boolean))].map((status) => ({ value: status, label: evidenceStatusLabel(status) })), "全部状态");
 }
 function render() {
-  $("nav-application-count").textContent = data.applications.length;
+  // Applications actually sent: not still being prepared, not closed before sending.
+  $("nav-application-count").textContent = data.applications.filter((item) => !["drafting", "closed"].includes(item.status)).length;
   $("nav-evidence-count").textContent = libraryData ? libraryData.length : (Number.isInteger(data.experience_count) ? data.experience_count : "—");
   renderOverview(); renderApplications(); renderEvidence(); renderInterview();
 }
