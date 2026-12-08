@@ -375,6 +375,56 @@ def _log_lock_hold(asked, held, steps=None):
         pass
 
 
+def watch_slow_request(method, path, after=15.0):
+    """Log every thread's stack once a request runs past ``after`` seconds (2026-12-08).
+
+    A page action timed out after 30 s while no lock hold was long, and nothing named
+    the request or where it waited. Only with TOMORROWSTAR_LOCK_LOG, beside that log;
+    API paths without their query and code locations only, never values. Returns the
+    timer to cancel when the request ends.
+    """
+    import threading
+
+    log = os.environ.get("TOMORROWSTAR_LOCK_LOG")
+    if not log:
+        return None
+    thread, started = get_ident(), time.monotonic()
+
+    def dump():
+        import traceback
+
+        names = {item.ident: item.name for item in threading.enumerate()}
+        stacks = {
+            names.get(ident, str(ident)): [
+                f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+                for frame in traceback.extract_stack(top)
+            ][-25:]
+            for ident, top in sys._current_frames().items()
+        }
+        row = {
+            "at": time.time(),
+            "pid": os.getpid(),
+            "request": f"{method} {path.split('?', 1)[0] if path.startswith('/api/') else '-'}",
+            "running_s": round(time.monotonic() - started, 1),
+            "request_thread": names.get(thread, str(thread)),
+            "stacks": stacks,
+        }
+        try:
+            target = Path(log).with_name("slow-requests.jsonl")
+            descriptor = os.open(
+                target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600
+            )
+            with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row) + "\n")
+        except OSError:
+            pass
+
+    timer = threading.Timer(after, dump)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 class ApplicationStore:
     """Versioned JSON application records with a preserved legacy-note adapter."""
 

@@ -612,7 +612,9 @@ class _LazyResult(dict):
 
     def saved_in(self, source, index):
         """Whether this is still ``source``'s unchanged result at ``index``."""
-        return self._own is None and self._index == index and self._source.identity == source.identity
+        return (
+            self._own is None and self._index == index and self._source.identity == source.identity
+        )
 
     def __getitem__(self, key):
         if self._own is None and key in self._short:

@@ -374,6 +374,7 @@ def test_reads_share_one_parse_until_the_record_is_replaced(roots, monkeypatch):
 
 def test_a_long_hold_logs_its_named_steps(roots, tmp_path, monkeypatch):
     import json
+    import json
     import time
 
     from career_evidence_graph import career_portal_data
@@ -422,3 +423,26 @@ def test_the_page_task_leaves_out_update_copies_and_superseded_results():
     assert task["material_update"] == {"id": "u", "status": "staged"}
     assert "material_update_history" not in task
     assert [r["result"]["id"] for r in task["artifacts"]] == ["a1", "d2", "r2"]
+
+
+def test_a_slow_request_logs_every_thread_stack(tmp_path, monkeypatch):
+    # 2026-12-08: a page action timed out with no long lock hold and nothing named it.
+    import json
+    import time
+
+    from career_evidence_graph.career_portal_data import watch_slow_request
+
+    log = tmp_path / "lock-holds.jsonl"
+    monkeypatch.setenv("TOMORROWSTAR_LOCK_LOG", str(log))
+    timer = watch_slow_request("POST", "/api/pipeline/continue?x=private", after=0.05)
+    time.sleep(0.3)
+    timer.cancel()
+    row = json.loads((tmp_path / "slow-requests.jsonl").read_text())
+    assert row["request"] == "POST /api/pipeline/continue"
+    assert any(
+        "test_a_slow_request_logs_every_thread_stack" in line
+        for stack in row["stacks"].values()
+        for line in stack
+    )
+    monkeypatch.delenv("TOMORROWSTAR_LOCK_LOG")
+    assert watch_slow_request("GET", "/api/flow/state") is None

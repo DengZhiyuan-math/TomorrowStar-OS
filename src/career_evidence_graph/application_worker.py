@@ -2712,7 +2712,6 @@ class WorkerStore:
         if not binding.get("inputs", {}).get("information_library_root"):
             return self.answers
         from .application_information import read_information_library
-        from .application_single_binding import _read
 
         try:
             if self.single_flow_root is None or (
@@ -2720,37 +2719,15 @@ class WorkerStore:
                 and state["single_context"] != self.single_context()
             ):
                 raise ValueError("changed flow context")
-            from .application_flow_store import assemble
-
-            # 2026-11-11: /api/state assembled the flow (1.1 s) once per bound job and
-            # timed out at 37 s. Task files are immutable per revision, so an unchanged
-            # flow.json assembles to the same record.
-            index_path = self.single_flow_root / "flow.json"
-            key = _file_key(index_path)
-            cached = getattr(self, "_assembled_flow", None)
-            if key is not None and cached is not None and cached[0] == key:
-                flow = cached[1]
-            else:
-                flow = assemble(self.single_flow_root, _read(index_path), read=_read)
-                self._assembled_flow = (key, flow)
-            if flow.get("schemaVersion") != 1 or flow.get("applications_root") != str(
-                self.applications.root
-            ):
-                raise ValueError("unbound flow")
-            task = next(row for row in flow["tasks"] if row["id"] == binding.get("task_id"))
-            if (
-                task.get("application_id") != job["application_id"]
-                or task.get("revision")
-                != digest({key: value for key, value in task.items() if key != "revision"})
-                or any(
-                    binding.get(key) != task.get(key)
-                    for key in (
-                        "inputs",
-                        "analysis_id",
-                        "resume_id",
-                        "resume_sha256",
-                        "job_binding",
-                    )
+            task = self._bound_flow_task(binding.get("task_id"))
+            if task.get("application_id") != job["application_id"] or any(
+                binding.get(key) != task.get(key)
+                for key in (
+                    "inputs",
+                    "analysis_id",
+                    "resume_id",
+                    "resume_sha256",
+                    "job_binding",
                 )
             ):
                 raise ValueError("changed task binding")
@@ -2762,6 +2739,73 @@ class WorkerStore:
                 "single_information_invalid", "单岗位信息库绑定不能核验，请保留原页并核对。", 409
             ) from error
         return helper.Store(path, legacy_profile=self.root / ".legacy-import-disabled")
+
+    def _bound_flow_task(self, task_id):
+        """The binding fields of one flow task's current revision, verified once.
+
+        2026-11-11: /api/state assembled the whole flow once per bound job (37 s).
+        2026-12-08: the assembled flow kept every task's results (1.1 GB of JSON) in
+        memory and each bound job's task was digested on every read (/api/state
+        11 s). Only flow.json and the bound task's own immutable revision file are
+        read now, and that file's digest is checked once per file identity.
+        """
+        from .application_flow_store import assemble, is_index, task_path
+        from .application_single_binding import _read
+
+        index_path = self.single_flow_root / "flow.json"
+        key = _file_key(index_path)
+        cached = getattr(self, "_flow_index", None)
+        if key is not None and cached is not None and cached[0] == key:
+            index = cached[1]
+        else:
+            index = _read(index_path)
+            if not is_index(index):
+                # A record written before 2026-11-09 holds its tasks inline.
+                index = assemble(self.single_flow_root, index)
+            self._flow_index = (key, index)
+        if index.get("schemaVersion") != 1 or index.get("applications_root") != str(
+            self.applications.root
+        ):
+            raise ValueError("unbound flow")
+        if not is_index(index):
+            task = next(row for row in index["tasks"] if row["id"] == task_id)
+            if task.get("revision") != digest(
+                {key: value for key, value in task.items() if key != "revision"}
+            ):
+                raise ValueError("changed task binding")
+            return task
+        ref = next(row for row in index["task_refs"] if row["id"] == task_id)
+        path = task_path(self.single_flow_root, ref["id"], ref["revision"])
+        if any(part.is_symlink() for part in (path, path.parent, path.parent.parent)):
+            raise ValueError("redirected task file")
+        file_key = _file_key(path)
+        tasks = self.__dict__.setdefault("_bound_tasks", {})
+        known = tasks.get(str(path))
+        if file_key is not None and known is not None and known[0] == file_key:
+            return known[1]
+        task = _read(path)
+        if (
+            task.get("id") != ref["id"]
+            or task.get("revision") != ref["revision"]
+            or task["revision"]
+            != digest({key: value for key, value in task.items() if key != "revision"})
+        ):
+            raise ValueError("changed task binding")
+        fields = {
+            key: task.get(key)
+            for key in (
+                "id",
+                "revision",
+                "application_id",
+                "inputs",
+                "analysis_id",
+                "resume_id",
+                "resume_sha256",
+                "job_binding",
+            )
+        }
+        tasks[str(path)] = (file_key, fields)
+        return fields
 
     def validate_native_answers(self, expected_ref, answers):
         """Recheck initial confirmed values without refreshing the original DOM snapshot."""

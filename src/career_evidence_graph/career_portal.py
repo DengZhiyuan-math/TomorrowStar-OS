@@ -33,6 +33,7 @@ from .career_portal_data import (
     STATUS_LABELS,
     TRACKS,
     PortalDataError,
+    watch_slow_request,
 )
 from .job_screening import screen_applications
 from .loaded_code import (
@@ -1023,6 +1024,21 @@ def create_server(
             self, code: int, message: str | None = None, explain: str | None = None
         ) -> None:
             self._error("invalid_request", "不支持此请求。", code)
+
+    def watched(method):
+        def handle(self) -> None:
+            timer = watch_slow_request(self.command, self.path)
+            try:
+                method(self)
+            finally:
+                if timer is not None:
+                    timer.cancel()
+
+        return handle
+
+    for name in ("do_GET", "do_POST", "do_PATCH", "do_PUT", "do_DELETE"):
+        if name in Handler.__dict__:
+            setattr(Handler, name, watched(Handler.__dict__[name]))
 
     class Server(ThreadingHTTPServer):
         # The document and static resources can arrive before request dispatch.
