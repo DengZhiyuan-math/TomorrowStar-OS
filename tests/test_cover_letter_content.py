@@ -223,8 +223,10 @@ def test_extra_quotes_cannot_replace_a_missing_source_anchor(tmp_path, jd_quote)
     assert caught.value.code == "letter_generation_failed"
 
 
-@pytest.mark.parametrize("case", ["unique", "ambiguous", "wrong_quote", "valid_hash"])
+@pytest.mark.parametrize("case", ["unique", "ambiguous", "wrong_quote", "valid_hash", "fused"])
 def test_letter_repairs_a_malformed_source_hash_with_a_unique_exact_fact(tmp_path, case):
+    # 2026-12-08: any miscopied id (a fused pair too) names the one source that
+    # holds its exact quote; an ambiguous or wrong quote still fails.
     app, fixed, sources = inputs()
     source = sources["items"][0]
     source["source_id"] = f"career-library:{'a' * 64}:facts/service-reliability"
@@ -232,6 +234,10 @@ def test_letter_repairs_a_malformed_source_hash_with_a_unique_exact_fact(tmp_pat
     paragraph = value["paragraphs"][1]
     digest_length = 64 if case == "valid_hash" else 67
     paragraph["source_ids"] = [f"career-library:{'c' * digest_length}:facts/service-reliability"]
+    if case == "fused":
+        paragraph["source_ids"] = [
+            f"career-library:{'a' * 64}:facts/service-reliab:facts/service-reliability-f05"
+        ]
     if case == "ambiguous":
         sources["items"].append(
             source | {"source_id": f"career-library:{'b' * 64}:facts/service-reliability"}
@@ -245,7 +251,7 @@ def test_letter_repairs_a_malformed_source_hash_with_a_unique_exact_fact(tmp_pat
         return writer([])(config, prompt, **options)
 
     directory = tmp_path / "author"
-    if case != "unique":
+    if case in {"ambiguous", "wrong_quote"}:
         with pytest.raises(PortalDataError) as caught:
             generate_cover_letter(directory, app, fixed, sources=sources, runner=answer)
         assert caught.value.code == "letter_generation_failed"

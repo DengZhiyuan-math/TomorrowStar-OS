@@ -578,6 +578,23 @@ def _repair_fact_source_id(identifier, quote, texts):
     return matches[0] if len(matches) == 1 else identifier
 
 
+def _repair_source_id(identifier, quote, texts):
+    """Name the one delivered source that holds the quote when the id was miscopied.
+
+    2026-12-08 (Fusionality): the writer fused two long career-library ids into one;
+    the quote was exact, so its one owning source is the reference it meant.
+    """
+    repaired = _repair_fact_source_id(identifier, quote, texts)
+    if repaired in texts or not quote.strip() or not identifier.startswith("career-library:"):
+        return repaired
+    owners = [
+        source_id
+        for source_id, text in texts.items()
+        if source_id.startswith("career-library:") and _quoted(quote, text)
+    ]
+    return owners[0] if len(owners) == 1 else identifier
+
+
 def _aligned_quotes(row, eligible, application, brief=None):
     """Align model citations with verifiable references in the fixed sources."""
     excerpts = {
@@ -599,9 +616,7 @@ def _aligned_quotes(row, eligible, application, brief=None):
     if len(ids) == len(quotes):
         return row | {
             "source_ids": [
-                identifier
-                if identifier in texts
-                else _repair_fact_source_id(identifier, quote, texts)
+                identifier if identifier in texts else _repair_source_id(identifier, quote, texts)
                 for identifier, quote in zip(ids, quotes, strict=True)
             ]
         }
