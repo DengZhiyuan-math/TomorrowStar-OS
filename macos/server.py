@@ -731,6 +731,9 @@ def main() -> int:
     parser.add_argument("--takeover-executor", default="codex")
     # Opus scores matching beside sol with this Claude configuration (decided 2026-10-31).
     parser.add_argument("--second-opinion-claude-config", type=Path)
+    # The user's own Codex home (an external disk, 2026-12-09); Computer Use fills run
+    # there and the App's dedicated Codex home sits beside it, not on the internal disk.
+    parser.add_argument("--codex-home", type=Path)
     parser.add_argument(
         "--information-library-root",
         type=Path,
@@ -848,6 +851,9 @@ def main() -> int:
         # Synthetic modes already run with a replaced HOME and a fixture CLI (no takeover).
         # Set even if it cannot be created: model calls then stop on validation instead.
         codex_home = support / "codex-home"
+        if args.codex_home is not None:
+            os.environ["CODEX_HOME"] = str(args.codex_home)
+            codex_home = args.codex_home.parent / ".tomorrowstar-codex-home"
         codex_home_usable = False
         if synthetic_root is None:
             # Long write-lock holds are logged privately; the Worker inherits this.

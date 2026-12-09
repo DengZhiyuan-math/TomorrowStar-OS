@@ -33,7 +33,7 @@ class Process:
 
 
 def test_a_fill_runs_codex_with_the_users_own_configuration(tmp_path, monkeypatch):
-    monkeypatch.setenv("CODEX_HOME", "/isolated/codex-home")
+    monkeypatch.setenv("CODEX_HOME", "/Volumes/External/home/.codex")
     seen = []
 
     def popen(argv, **options):
@@ -45,9 +45,9 @@ def test_a_fill_runs_codex_with_the_users_own_configuration(tmp_path, monkeypatc
     report = run_fill("/bin/codex", context, tmp_path, popen=popen)
     assert {key: report[key] for key in REPORT} == REPORT
     (process,) = seen
-    # The user's own Codex home carries their Computer Use plugin; the isolated
-    # model-call home has none, and no config or plugin is disabled.
-    assert "CODEX_HOME" not in process.options["env"]
+    # The user's own Codex home carries their Computer Use plugin, also when it is
+    # named on an external disk (2026-12-09); no config or plugin is disabled.
+    assert process.options["env"]["CODEX_HOME"] == "/Volumes/External/home/.codex"
     assert "--ignore-user-config" not in process.argv
     assert process.argv[:2] == ["/bin/codex", "exec"]
     saved = json.loads((tmp_path / report["run"].split("/")[-1] / "context.json").read_text())

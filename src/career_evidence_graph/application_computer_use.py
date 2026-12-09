@@ -462,7 +462,8 @@ def run_fill(
         *(["--config", f'model_reasoning_effort="{reasoning_effort}"'] if reasoning_effort else []),
         PROMPT.format(helpers=HELPERS.strip(), context=json.dumps(context, ensure_ascii=False)),
     ]
-    environment = {key: value for key, value in os.environ.items() if key != "CODEX_HOME"}
+    # The user's own Codex (CODEX_HOME when the App names one, else ~/.codex).
+    environment = dict(os.environ)
     with open(run / "codex.log", "wb") as log:
         process = popen(
             argv, cwd=run, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=log

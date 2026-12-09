@@ -316,11 +316,14 @@ struct Workspace: Codable {
     let takeover_executor: String?
     // Claude configuration for Opus scoring beside sol; absent means sol alone (2026-10-31).
     let match_second_opinion_claude_config: String?
+    // The user's own Codex home, e.g. on an external disk (2026-12-09); absent keeps ~/.codex.
+    let codex_home: String?
 
     init(applications: String, career_workspace: String, preparation_root: String? = nil,
          application_processed_label: String? = nil, career_library_manifest: String? = nil,
          cover_letter_template: String? = nil, automatic_takeover: Bool? = nil,
-         takeover_executor: String? = nil, match_second_opinion_claude_config: String? = nil) {
+         takeover_executor: String? = nil, match_second_opinion_claude_config: String? = nil,
+         codex_home: String? = nil) {
         self.applications = applications
         self.career_workspace = career_workspace
         self.career_library_manifest = career_library_manifest
@@ -330,9 +333,10 @@ struct Workspace: Codable {
         self.automatic_takeover = automatic_takeover
         self.takeover_executor = takeover_executor
         self.match_second_opinion_claude_config = match_second_opinion_claude_config
+        self.codex_home = codex_home
     }
 
-    enum CodingKeys: String, CodingKey { case applications, career_workspace, career_library_manifest, cover_letter_template, preparation_root, application_processed_label, automatic_takeover, takeover_executor, match_second_opinion_claude_config }
+    enum CodingKeys: String, CodingKey { case applications, career_workspace, career_library_manifest, cover_letter_template, preparation_root, application_processed_label, automatic_takeover, takeover_executor, match_second_opinion_claude_config, codex_home }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -350,6 +354,7 @@ struct Workspace: Codable {
             ? (try? values.decode(Bool.self, forKey: .automatic_takeover)) ?? false : nil
         takeover_executor = try? values.decodeIfPresent(String.self, forKey: .takeover_executor)
         match_second_opinion_claude_config = try? values.decodeIfPresent(String.self, forKey: .match_second_opinion_claude_config)
+        codex_home = try? values.decodeIfPresent(String.self, forKey: .codex_home)
         if decoder.userInfo[Self.preparationRootRequired] as? Bool == false {
             preparation_root = try? values.decode(String.self, forKey: .preparation_root)
         } else {
@@ -362,20 +367,23 @@ struct Workspace: Codable {
         Workspace(applications: applications, career_workspace: careerWorkspace, preparation_root: preparation_root,
                   application_processed_label: application_processed_label, career_library_manifest: career_library_manifest,
                   cover_letter_template: cover_letter_template, automatic_takeover: automatic_takeover,
-                  takeover_executor: takeover_executor, match_second_opinion_claude_config: match_second_opinion_claude_config)
+                  takeover_executor: takeover_executor, match_second_opinion_claude_config: match_second_opinion_claude_config,
+                  codex_home: codex_home)
     }
 
     func selectingMailProcessingLabel(_ label: String) -> Workspace {
         Workspace(applications: applications, career_workspace: career_workspace, preparation_root: preparation_root,
                   application_processed_label: label.isEmpty ? nil : label, career_library_manifest: career_library_manifest,
                   cover_letter_template: cover_letter_template, automatic_takeover: automatic_takeover,
-                  takeover_executor: takeover_executor, match_second_opinion_claude_config: match_second_opinion_claude_config)
+                  takeover_executor: takeover_executor, match_second_opinion_claude_config: match_second_opinion_claude_config,
+                  codex_home: codex_home)
     }
 
     func selectingAutomaticTakeover(_ enabled: Bool) -> Workspace {
         Workspace(applications: applications, career_workspace: career_workspace, preparation_root: preparation_root,
                   application_processed_label: application_processed_label, career_library_manifest: career_library_manifest,
-                  cover_letter_template: cover_letter_template, automatic_takeover: enabled, takeover_executor: "codex", match_second_opinion_claude_config: match_second_opinion_claude_config)
+                  cover_letter_template: cover_letter_template, automatic_takeover: enabled, takeover_executor: "codex", match_second_opinion_claude_config: match_second_opinion_claude_config,
+                  codex_home: codex_home)
     }
 }
 
@@ -561,6 +569,9 @@ struct NativeLaunch {
         }
         if let claude = workspace.match_second_opinion_claude_config {
             arguments += ["--second-opinion-claude-config", (claude as NSString).expandingTildeInPath]
+        }
+        if let home = workspace.codex_home {
+            arguments += ["--codex-home", (home as NSString).expandingTildeInPath]
         }
         return arguments
     }
