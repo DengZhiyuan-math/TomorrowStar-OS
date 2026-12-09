@@ -1081,7 +1081,9 @@ def test_a_nationality_conflict_is_skipped_without_asking(environment):
     assert state.get("wait_reason") != "qualification_conflict"
 
 
-def test_a_qualification_conflict_names_the_hard_conditions_not_met(environment):
+def test_an_unmet_hard_condition_is_skipped_without_asking(environment):
+    # 2026-12-09 (user decision, Tufa Labs): a degree or experience-years condition the
+    # recorded facts miss skips the job, as a nationality condition already did.
     pipeline, flow, _, _, _ = environment
     original = flow.start
 
@@ -1096,16 +1098,15 @@ def test_a_qualification_conflict_names_the_hard_conditions_not_met(environment)
 
     flow.start = start
     pipeline.start(request_id="qualification-conflict")
-    state = advance(pipeline, "needs_input")
+    for _ in range(30):
+        pipeline._tick()
+        state = pipeline.snapshot()
+        if any(row.get("reason") == "flow_eligibility_required" for row in state["items"]):
+            break
     item = next(row for row in state["items"] if row.get("reason") == "flow_eligibility_required")
-    assert state["wait_reason"] == "qualification_conflict"
+    assert item["status"] == "skipped"
     assert item["mismatch"] == ["Speak German at a native level."]
-    # A job stopped before the field existed learns it on the next running tick.
-    saved = pipeline._load()
-    for row in saved["items"]:
-        row.pop("mismatch", None)
-    pipeline._advance(saved)
-    assert pipeline._load()["items"][0]["mismatch"] == ["Speak German at a native level."]
+    assert state.get("wait_reason") != "qualification_conflict"
 
 
 @pytest.mark.parametrize(

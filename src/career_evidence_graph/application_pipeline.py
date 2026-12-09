@@ -3837,10 +3837,16 @@ class ApplicationPipeline:
             item.pop("mismatch", None)
             if not eligible:
                 item["mismatch"] = _mismatch(eligibility)
-            if not eligible and _nationality_conflict(eligibility):
+            if not eligible and item.get("mismatch"):
                 # 2026-11-26 (user decision, CERN): a job whose nationality condition the
                 # recorded nationality does not meet is skipped without asking.
-                item["reason"] = "nationality_required"
+                # 2026-12-09 (user decision, Tufa Labs): so is any other unmet hard
+                # condition, such as a degree subject or years of experience.
+                item["reason"] = (
+                    "nationality_required"
+                    if _nationality_conflict(eligibility)
+                    else "flow_eligibility_required"
+                )
                 if state.get("queue_mode") and state.get("current_recommendation_id"):
                     state["active_task_id"] = task["id"]
                     self._leave_current(state, "nationality:" + task["id"])
