@@ -2,7 +2,11 @@
 
 from career_evidence_graph import job_listing_links
 from career_evidence_graph.indeed_job_source import fetch_job_source_or_browser
-from career_evidence_graph.linkedin_job_source import read_linkedin_job, saved_posting
+from career_evidence_graph.linkedin_job_source import (
+    current_posting,
+    read_linkedin_job,
+    saved_posting,
+)
 
 URL = "https://www.linkedin.com/jobs/view/4486769780"
 DESCRIPTION = "About the job\n\n" + "Build retrieval services in Python for customers. " * 8
@@ -70,3 +74,13 @@ def test_the_app_reads_linkedin_only_in_its_browser(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(job_listing_links, "LOGIN_ROOT", tmp_path)
     assert fetch_job_source_or_browser(URL)["reader"] == "app_browser"
+
+
+def test_the_turn_read_finds_a_posting_that_closed_after_intake():
+    # 2026-12-09: the page is read again before matching; an unreadable one defers.
+    closed = page(top=["Synthetic AG", "ML Engineer", "No longer accepting applications"])
+    assert current_posting(URL, read=lambda _url: closed) == ("closed", None)
+    easy = page(apply=[{"text": "Easy Apply"}])
+    assert current_posting(URL, read=lambda _url: easy) == ("easy_apply", None)
+    assert current_posting(URL, read=lambda _url: {"top": [], "description": ""}) == (None, None)
+    assert current_posting("https://careers.example.com/jobs/1") == (None, None)

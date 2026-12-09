@@ -501,6 +501,29 @@ def test_a_removed_or_already_recorded_job_leaves_before_any_analysis(
     )
 
 
+def test_a_job_closed_since_its_intake_read_leaves_before_matching(
+    queue_environment, monkeypatch
+):
+    from career_evidence_graph import job_listing_links, linkedin_job_source
+
+    # 2026-12-09 (user decision): whether a job is still open is checked first when
+    # its turn comes; one that closed after it was queued costs no matching.
+    pipeline, flow, _intake, _worker, _reads, _fetches, _messages = queue_environment
+    monkeypatch.setattr(job_listing_links, "posting_status", lambda url, read=None: (None, None))
+    monkeypatch.setattr(
+        linkedin_job_source,
+        "current_posting",
+        lambda url: ("closed", None) if url.rstrip("/").endswith("10000") else (None, None),
+    )
+    pipeline.start(request_id="closed-since-intake")
+    filling = drive(pipeline, "filling")
+    skipped = [row for row in filling["items"] if row["status"] == "skipped"]
+    assert [row["reason"] for row in skipped] == ["posting_closed"]
+    assert skipped[0]["task_id"] is None
+    application = flow.applications.get_application(skipped[0]["application_id"])
+    assert application["status"] == "closed"
+
+
 def test_an_indeed_apply_job_leaves_the_queue_with_its_reason(queue_environment, monkeypatch):
     from career_evidence_graph import indeed_job_source, job_listing_links
 

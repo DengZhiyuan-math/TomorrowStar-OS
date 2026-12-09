@@ -2921,7 +2921,7 @@ class ApplicationPipeline:
         from .efinancialcareers_job_source import internal_apply
         from .indeed_job_source import apply_route
         from .job_listing_links import employer_url, posting_gone, posting_status
-        from .linkedin_job_source import saved_posting
+        from .linkedin_job_source import current_posting, saved_posting
 
         listing = application.get("listing_url") or application["url"]
         record = next(
@@ -2933,10 +2933,14 @@ class ApplicationPipeline:
             ),
             None,
         )
-        # 2026-11-20: the one browser read already named a LinkedIn job's apply route;
-        # it is not read again here. Only a job saved before then is read once more.
+        # 2026-12-09 (user decision): whether the job is still open is checked first,
+        # when its turn comes: a job queued weeks earlier closed before its fill. The
+        # page is read again in the App's Chrome; when it cannot be read, the route
+        # saved by the intake read (2026-11-20) decides.
         fields = (record or {}).get("documentary_fields") or {}
-        status, target = saved_posting(fields)
+        status, target = current_posting(listing)
+        if status is None:
+            status, target = saved_posting(fields)
         if status is None and "linkedin_posting" not in fields:
             status, target = posting_status(listing)
         if status is None:

@@ -147,6 +147,21 @@ def saved_posting(fields: dict | None) -> tuple[str | None, str | None]:
     return None, None
 
 
+def current_posting(url, *, read=None) -> tuple[str | None, str | None]:
+    """Read the job page again when the job's turn comes, before matching (2026-12-09).
+
+    A job queued weeks earlier may have closed since its intake read. ('closed', None)
+    when the page says so or is gone; the route as saved_posting names it otherwise;
+    (None, None) when the page cannot be read, so the saved route still decides.
+    """
+    if not linkedin_job_key(url) or (read is None and job_listing_links.LOGIN_ROOT is None):
+        return None, None
+    capture = read_linkedin_job(url, read=read)
+    if capture["acquisition_status"] == "expired":
+        return "closed", None
+    return saved_posting(capture["job_fields"])
+
+
 def _read_in_browser(url: str) -> dict:
     from playwright.sync_api import TimeoutError, sync_playwright  # noqa: A004
 
