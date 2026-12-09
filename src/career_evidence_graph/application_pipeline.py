@@ -119,8 +119,22 @@ def _nationality_conflict(eligibility):
     )
 
 
+def posting_check_due(item, now=None):
+    """Whether a job not yet matched needs its open check (2026-12-09, user decision).
+
+    A check made when the job was queued, or on an earlier pass, is stale by the time
+    matching starts; only a recent one counts. A bare True was saved before then.
+    """
+    checked = item.get("posting_checked")
+    now = time.time() if now is None else now
+    fresh = type(checked) in {int, float} and now - checked < POSTING_CHECK_FRESH
+    return item.get("task_id") is None and not fresh
+
+
 # Steps a program check may stop and one Continue re-enters.
 RESUMABLE_STEPS = frozenset({"matching", "generating_resume"})
+# A job's open check counts for matching only within this many seconds (2026-12-09).
+POSTING_CHECK_FRESH = 1800
 # How often a waiting Computer Use job checks for the company's confirmation mail.
 CONFIRMATION_POLL = 300
 # 2026-11-20: a job page the site refuses for too many reads is read again after this
@@ -3736,8 +3750,8 @@ class ApplicationPipeline:
         application = self._mark_target_company(
             self.flow.applications.get_application(item["application_id"])
         )
-        if item["task_id"] is None and not item.get("posting_checked"):
-            item["posting_checked"] = True
+        if posting_check_due(item):
+            item["posting_checked"] = time.time()
             application = self._check_posting(state, item, application)
             if application is None:
                 return

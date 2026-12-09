@@ -501,9 +501,7 @@ def test_a_removed_or_already_recorded_job_leaves_before_any_analysis(
     )
 
 
-def test_a_job_closed_since_its_intake_read_leaves_before_matching(
-    queue_environment, monkeypatch
-):
+def test_a_job_closed_since_its_intake_read_leaves_before_matching(queue_environment, monkeypatch):
     from career_evidence_graph import job_listing_links, linkedin_job_source
 
     # 2026-12-09 (user decision): whether a job is still open is checked first when
@@ -1009,3 +1007,16 @@ def test_a_temporary_job_leaves_before_matching(queue_environment, monkeypatch):
     current = drive(pipeline, "filling")
     skipped = [row for row in current["items"] if row["status"] == "skipped"]
     assert [(row["reason"], row["task_id"]) for row in skipped] == [("temporary_job", None)]
+
+
+def test_an_old_open_check_is_made_again_before_matching():
+    from career_evidence_graph.application_pipeline import POSTING_CHECK_FRESH, posting_check_due
+
+    # 2026-12-09: ParetoLabs was checked when queued on 2026-11-20, then matched weeks
+    # later without a new check, though the posting had closed.
+    now = 1_800_000_000
+    assert posting_check_due({"task_id": None}, now)
+    assert posting_check_due({"task_id": None, "posting_checked": True}, now)
+    assert posting_check_due({"task_id": None, "posting_checked": now - POSTING_CHECK_FRESH}, now)
+    assert not posting_check_due({"task_id": None, "posting_checked": now - 60}, now)
+    assert not posting_check_due({"task_id": "task", "posting_checked": True}, now)
