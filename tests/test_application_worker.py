@@ -170,6 +170,10 @@ def test_referral_takes_the_first_option_and_relocation_is_agreed(service) -> No
     assert service.store.resolve(text, current)[0] == "LinkedIn"
     assert service.store.resolve(pick, current)[0] == "Job board"
     assert service.store.resolve(move, current)[0] == "Ja"
+    # The agent's reference omits the saved source, so only the first-option rule applies.
+    reference = service.store._native_answer_reference(current)["confirmed_answers"]
+    assert [row for row in reference if row["value"] == "LinkedIn"] == []
+    assert {"question": "Are you willing to relocate?", "value": "Yes"} in reference
 
 
 def test_why_us_questions_take_the_adopted_letter_motivation_paragraph(

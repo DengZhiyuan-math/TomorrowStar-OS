@@ -3635,6 +3635,10 @@ class WorkerStore:
                 records = item.get("records") or []
                 if (
                     item["status"] != "confirmed"
+                    # Standing rule: a referral question takes its first option. A saved
+                    # "LinkedIn" beside that rule made Codex's approval review block the
+                    # first option (2026-12-10, Vontobel Workday).
+                    or item["fact"] == "referral_source"
                     or not isinstance(item.get("value"), str)
                     or not records
                     or item["fact"] in {"sponsorship_now_future", "work_authorization_now"}
