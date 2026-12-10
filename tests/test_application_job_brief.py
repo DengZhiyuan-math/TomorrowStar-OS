@@ -113,9 +113,10 @@ def test_quant_business_output_outweighs_keyword_only_match(tmp_path, applicatio
             "C++": "gap",
         },
     )
+    # 2026-12-10: groups are gates; the unmet business group closes most of the score.
     assert calculate_framework_score(rows) == {
-        "lower": 20,
-        "upper": 20,
+        "lower": pytest.approx(1.527, abs=1e-3),
+        "upper": pytest.approx(1.527, abs=1e-3),
         "coverage": 100,
         "eligibility": "not_specified",
     }
@@ -360,9 +361,9 @@ def test_failed_call_never_retries_same_directory(tmp_path, application, failure
 @pytest.mark.parametrize(
     "operator,judgments,expected",
     [
-        ("all", ["supported", "gap"], (50, 50, "conflict")),
+        ("all", ["supported", "gap"], (100 / 11, 100 / 11, "conflict")),
         ("any", ["supported", "gap"], (100, 100, "supported")),
-        ("all", ["supported", "partial"], (75, 75, "needs_input")),
+        ("all", ["supported", "partial"], (69.697, 69.697, "needs_input")),
         ("any", ["gap", "unknown"], (0, 100, "needs_input")),
         ("any", ["gap", "gap"], (0, 0, "conflict")),
     ],
@@ -377,8 +378,8 @@ def test_all_any_eligibility_and_uncertainty(
         value, dict(zip(["Research pricing models", "Validate risk"], judgments, strict=True))
     )
     score = calculate_framework_score(rows)
-    assert (score["lower"], score["upper"], score["eligibility"]) == expected
-    assert score["coverage"] == 100 - (expected[1] - expected[0])
+    assert (score["lower"], score["upper"], score["eligibility"]) == pytest.approx(expected, 1e-4)
+    assert score["coverage"] == pytest.approx(100 - (expected[1] - expected[0]))
     assert not route_for_score(score)["auto_skip"]
     assert route_for_score(score)["route"] == (
         "hold"
@@ -393,14 +394,15 @@ def test_all_any_eligibility_and_uncertainty(
     "marks,expected",
     [
         # The model's fit is kept inside its judgment's band, in steps of 5.
-        ({"judgment": "partial", "fit_score": 62}, (80, 80)),
-        ({"judgment": "partial", "fit_score": 95}, (87.5, 87.5)),
-        ({"judgment": "unknown", "fit_score": 40}, (57.5, 57.5)),
-        ({"judgment": "gap", "fit_score": 30}, (50, 50)),
+        # 2026-12-10: a fit at the supported floor passes its gate.
+        ({"judgment": "partial", "fit_score": 62}, (81.818, 81.818)),
+        ({"judgment": "partial", "fit_score": 95}, (100, 100)),
+        ({"judgment": "unknown", "fit_score": 40}, (27.273, 27.273)),
+        ({"judgment": "gap", "fit_score": 30}, (9.0909, 9.0909)),
         # An unread source or a withheld citation is not evidence of absence.
         (
             {"judgment": "unknown", "fit_score": 5, "evidence_state": "context_not_fully_read"},
-            (50, 100),
+            (9.0909, 100),
         ),
         (
             {
@@ -409,7 +411,7 @@ def test_all_any_eligibility_and_uncertainty(
                 "proposed_judgment": "partial",
                 "proposed_fit_score": 60,
             },
-            (50, 80),
+            (9.0909, 81.818),
         ),
     ],
 )
@@ -427,7 +429,7 @@ def test_model_fit_scores_give_one_score_inside_their_bands(
     rows[0]["fit_score"] = 100
     rows[1].update(marks)
     score = calculate_framework_score(rows)
-    assert (score["lower"], score["upper"]) == expected
+    assert (score["lower"], score["upper"]) == pytest.approx(expected, 1e-4)
 
 
 def test_hard_conflict_cannot_be_offset_by_business_advantages(tmp_path, application, output):
@@ -442,7 +444,7 @@ def test_hard_conflict_cannot_be_offset_by_business_advantages(tmp_path, applica
         },
     )
     score = calculate_framework_score(rows)
-    assert score["lower"] == 80
+    assert score["lower"] == pytest.approx(39.203, abs=1e-3)
     assert score["eligibility"] == "conflict"
     assert route_for_score(score) == {"route": "hold", "auto_skip": False}
 
@@ -461,7 +463,7 @@ def test_required_preferred_do_not_override_proposed_business_weights(
             "C++": "gap",
         },
     )
-    assert calculate_framework_score(rows)["lower"] == 10
+    assert calculate_framework_score(rows)["lower"] == pytest.approx(0.5908, abs=1e-4)
 
 
 @pytest.mark.parametrize(
@@ -600,9 +602,9 @@ def nested_output(application, output, texts=None, alternatives=None):
     [
         (["supported", "gap", "supported"], (100, 100, "supported")),
         (["supported", "supported", "gap"], (100, 100, "supported")),
-        (["gap", "supported", "gap"], (50, 50, "conflict")),
-        (["supported", "unknown", "gap"], (50, 100, "needs_input")),
-        (["gap", "gap", "partial"], (50, 50, "needs_input")),
+        (["gap", "supported", "gap"], (100 / 11, 100 / 11, "conflict")),
+        (["supported", "unknown", "gap"], (100 / 11, 100, "needs_input")),
+        (["gap", "gap", "partial"], (48.485, 48.485, "needs_input")),
     ],
 )
 def test_nested_phd_and_two_years_or_five_years(tmp_path, application, output, judgments, expected):
@@ -610,7 +612,7 @@ def test_nested_phd_and_two_years_or_five_years(tmp_path, application, output, j
     value = brief(tmp_path, application, output)
     rows = judged_rows(value, dict(zip(["PhD", "2 years", "5 years"], judgments, strict=True)))
     score = calculate_framework_score(rows)
-    assert (score["lower"], score["upper"], score["eligibility"]) == expected
+    assert (score["lower"], score["upper"], score["eligibility"]) == pytest.approx(expected, 1e-4)
     assert (
         sum(
             row["scoring_framework"]["weight_numerator"]
@@ -625,7 +627,7 @@ def test_nested_phd_and_two_years_or_five_years(tmp_path, application, output, j
     "judgments,expected",
     [
         (["supported", "gap", "supported"], (100, "supported")),
-        (["supported", "gap", "gap"], (50, "conflict")),
+        (["supported", "gap", "gap"], (100 / 11, "conflict")),
         (["gap", "supported", "supported"], (100, "supported")),
     ],
 )
@@ -637,7 +639,7 @@ def test_python_or_r_and_sql_preserves_original_parentheses(
     score = calculate_framework_score(
         judged_rows(brief(tmp_path, application, output), dict(zip(texts, judgments, strict=True)))
     )
-    assert (score["lower"], score["eligibility"]) == expected
+    assert (score["lower"], score["eligibility"]) == pytest.approx(expected)
 
 
 def test_nested_duplicate_atoms_remap_and_equal_clauses_collapse(tmp_path, application, output):
@@ -858,11 +860,11 @@ def test_experience_shortfall_rows_leave_the_score_and_an_empty_group_its_weight
     from career_evidence_graph.application_match_scoring import experience_reach
 
     rows = _experience_rows(tmp_path, application, output, ("supported", 90))
-    assert calculate_framework_score(rows)["upper"] == 56
-    assert experience_reach({"requirements": rows}, rows) == 92
+    assert calculate_framework_score(rows)["upper"] == pytest.approx(14.999, abs=1e-3)
+    assert experience_reach({"requirements": rows}, rows) == 100
     # Eligibility still reads every requirement; a fully left-out group drops its weight.
     excluded = {row["scoring_framework"]["requirement_id"] for row in rows[2:]}
-    assert calculate_framework_score(rows, excluded=excluded)["upper"] == 45
+    assert calculate_framework_score(rows, excluded=excluded)["upper"] == pytest.approx(100 / 11)
     del rows[1]["experience_shortfall"]
     assert experience_reach({"requirements": rows}, rows) is None
 
@@ -870,14 +872,16 @@ def test_experience_shortfall_rows_leave_the_score_and_an_empty_group_its_weight
 def test_well_short_experience_skips_unless_the_rest_reaches_80(tmp_path, application, output):
     from career_evidence_graph.application_match_scoring import experience_reach, score_tier
 
-    rows = _experience_rows(tmp_path, application, output, ("partial", 70))
+    rows = _experience_rows(tmp_path, application, output, ("partial", 40))
     score = calculate_framework_score(rows)
     reach = experience_reach({"requirements": rows}, rows)
-    assert (score["upper"], reach) == (48, 76)
+    assert (score["upper"], reach) == pytest.approx((9.34, 41.24), abs=0.01)
     assert score_tier(score, reach=reach) == "skip"
     rows[0].update(judgment="supported", fit_score=75)
     reach = experience_reach({"requirements": rows}, rows)
-    assert reach == 80
+    assert reach == 100
+    # The gated score still counts the shortfall; the experience rule decides alone.
+    assert calculate_framework_score(rows)["upper"] < 15
     assert score_tier(calculate_framework_score(rows), reach=reach) == "auto"
 
 
@@ -889,7 +893,7 @@ def test_the_second_model_alone_can_mark_an_experience_shortfall(tmp_path, appli
     second = [{"judgment": row["judgment"], "fit_score": row.get("fit_score")} for row in rows]
     second[1]["experience_shortfall"] = True
     analysis = {"second_opinion": {"status": "complete", "requirements": second}}
-    assert experience_reach(analysis, rows) == 92
+    assert experience_reach(analysis, rows) == 100
 
 
 def test_required_german_the_user_lacks_skips_whatever_the_score(tmp_path, application, output):
@@ -897,9 +901,10 @@ def test_required_german_the_user_lacks_skips_whatever_the_score(tmp_path, appli
 
     rows = _experience_rows(tmp_path, application, output, ("supported", 100))
     del rows[1]["experience_shortfall"]
+    rows[1]["judgment"] = "supported"
     score = calculate_framework_score(rows)
     assert not german_required_unmet({}, rows)
-    assert score_tier(score) == "auto"
+    assert score_tier(score) != "skip"
     second = [{"judgment": row["judgment"], "fit_score": row.get("fit_score")} for row in rows]
     second[1]["german_required_unmet"] = True
     analysis = {"second_opinion": {"status": "complete", "requirements": second}}

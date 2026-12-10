@@ -523,8 +523,10 @@ def test_a_second_model_scores_the_same_prompt_beside_the_first(
         return
     assert models["needs_review"] is (opinion == "differ")
     assert models["differing_requirements"] == ([] if opinion == "agree" else [0])
-    # Decided 2026-11-04: sol 0.45, Opus 0.55.
-    assert score["lower"] == pytest.approx(0.45 * 90 + 0.55 * (85 if opinion == "agree" else 40))
+    # Decided 2026-11-04: sol 0.45, Opus 0.55. Gated scores (2026-12-10): a supported
+    # fit passes its gate; Opus's partial 40 opens it to 0.58 of the way.
+    opus = 100 if opinion == "agree" else 100 * (0.58**2 - 0.01) / 0.99
+    assert score["lower"] == pytest.approx(0.45 * 100 + 0.55 * opus)
 
 
 def assert_citation_withheld(result):

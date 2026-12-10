@@ -5,6 +5,7 @@ This module performs no source reads, model calls or workflow transitions.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from copy import deepcopy
@@ -129,11 +130,28 @@ def _item_interval(row):
     return (Fraction(fit, 100), Fraction(fit, 100))
 
 
+# 2026-12-10 (user decision): requirement groups act as screening gates (noisy-AND),
+# so adjacent strengths no longer make up for a missing core requirement. A fit at the
+# supported floor passes its gate; GATE_LEAK keeps one unmet item from closing a gate.
+GATE_LEAK = 0.1
+GATE_FULL = 0.75
+GATE_STRENGTH = 2
+
+
+def _gate(fit):
+    """Probability of passing one requirement's gate from its fit fraction."""
+    return GATE_LEAK + (1 - GATE_LEAK) * min(1.0, float(fit) / GATE_FULL)
+
+
 def _group_interval(group, rows):
-    """A group's interval: OR of AND branches, all as the mean, any as the best.
+    """A group's gate interval: OR of AND branches, all as the geometric mean, any as the best.
 
     A row of None is left out of the score; None when nothing in the group is scored.
     """
+
+    def both(clause, index):
+        return math.prod(_gate(row[index]) for row in clause) ** (1 / len(clause))
+
     if group["alternatives"] is not None:
         clauses = [
             [rows[i] for i in clause if rows[i] is not None] for clause in group["alternatives"]
@@ -141,16 +159,13 @@ def _group_interval(group, rows):
         clauses = [clause for clause in clauses if clause]
         if not clauses:
             return None
-        return tuple(
-            max(Fraction(sum(row[index] for row in clause), len(clause)) for clause in clauses)
-            for index in (0, 1)
-        )
+        return tuple(max(both(clause, index) for clause in clauses) for index in (0, 1))
     rows = [row for row in rows if row is not None]
     if not rows:
         return None
     if group["operator"] == "all":
-        return tuple(Fraction(sum(row[index] for row in rows), len(rows)) for index in (0, 1))
-    return tuple(Fraction(max(row[index] for row in rows)) for index in (0, 1))
+        return tuple(both(rows, index) for index in (0, 1))
+    return tuple(max(_gate(row[index]) for row in rows) for index in (0, 1))
 
 
 def calculate_framework_score(rows, *, excluded=frozenset()):
@@ -221,7 +236,8 @@ def calculate_framework_score(rows, *, excluded=frozenset()):
                 total * len(group["requirements"]),
             ):
                 raise _invalid()
-        lower = upper = scored_weight = Fraction(0)
+        lower = upper = 0.0
+        scored_weight = Fraction(0)
         hard = []
         for group in ordered:
             # Eligibility reads the judgments; the score reads each item's interval.
@@ -262,12 +278,22 @@ def calculate_framework_score(rows, *, excluded=frozenset()):
                 raise _invalid()
             interval = _group_interval(group, scored)
             if interval is not None:
-                lower += group["weight"] * interval[0]
-                upper += group["weight"] * interval[1]
+                lower += group["weight"] * math.log(interval[0])
+                upper += group["weight"] * math.log(interval[1])
                 scored_weight += group["weight"]
             if group["hard_condition"]:
                 hard.append(eligibility)
-        lower, upper = 100 * lower / scored_weight, 100 * upper / scored_weight
+        # Each gate's exponent is its share of the weight, scaled by GATE_STRENGTH; the
+        # result is stretched so every gate unmet scores 0 and every gate passed 100.
+        floor = GATE_LEAK**GATE_STRENGTH
+        lower, upper = (
+            round(
+                max(0.0, 100 * (math.exp(GATE_STRENGTH * value / float(scored_weight)) - floor))
+                / (1 - floor),
+                9,
+            )
+            for value in (lower, upper)
+        )
         return {
             "lower": float(lower),
             "upper": float(upper),
@@ -429,6 +455,10 @@ def score_tier(
         if upper >= lines["skip_below"]
         else "skip"
     )
+    if reach is not None and tier == "skip":
+        # The experience rule already judged the rest worth a try; the gated score
+        # must not count the same shortfall a second time.
+        tier = "auto"
     if needs_review and tier in {"auto", "skip"}:
         tier = "approve"
     return tier

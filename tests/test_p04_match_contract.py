@@ -182,7 +182,7 @@ def test_missing_fact_keeps_interval_and_qualification_separate(canonical, tmp_p
         information=library_with(answer("English fluency", "professional")),
         select=False,
     )
-    assert result["score"]["lower"] == 50
+    assert result["score"]["lower"] == pytest.approx(100 / 11)
     assert result["score"]["upper"] == 100
     assert result["score"]["eligibility"] == "needs_input"
     assert result["material_packet"]["status"] == "complete"

@@ -60,7 +60,7 @@ def test_fixed_profile_has_one_score_presentation_and_business_bases(
     result = explain(app, task)
     score = result["match_score"]
     assert score["kind"] == ("interval" if unknown else "single")
-    assert score["display"] == ("60–100/100" if unknown else "100/100")
+    assert score["display"] == ("14.9989–100/100" if unknown else "100/100")
     assert result["score_coverage_label"] == "分数确定度"
     business = result["business_summary"]
     assert business["business_objective"] == output["role_understanding"]["business_objective"]
