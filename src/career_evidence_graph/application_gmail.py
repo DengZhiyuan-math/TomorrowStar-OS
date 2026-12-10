@@ -66,11 +66,43 @@ _CONFIRMATION_QUERY = re.compile(
 
 
 def confirmation_query(company: str, after: float) -> str:
-    """The bounded search for one company's application confirmation since a time."""
-    name = " ".join(re.sub(r'["\\]', " ", str(company)).split())[:80]
+    """The bounded search for one company's application confirmation since a time.
+
+    2026-12-10: "JPMorgan Chase & Co." matched no mail; the name drops legal suffixes.
+    """
+    from .application_outcomes import company_name
+
+    name = company_name(company)
     if not name or int(after) <= 0:
         raise PortalDataError("gmail_query_invalid", "确认邮件查询须有公司名和起始时间。")
     return f'after:{int(after)} "{name}" (application OR applying)'
+
+
+# 2026-12-10: the companies' own outcome mail, never job-board alerts or the user's sends.
+OUTCOME_TERMS = (
+    "(unfortunately OR regret OR candidates OR interview OR assessment OR invite OR "
+    "invitation OR availability OR leider OR Absage OR Gespräch OR malheureusement OR "
+    "entretien) -from:me -from:linkedin.com -from:indeed.com -from:efinancialcareers.com"
+)
+_OUTCOME_QUERY = re.compile(
+    r'after:[1-9][0-9]{0,11} \("[^"\\]{1,80}"(?: OR "[^"\\]{1,80}"){0,9}\) '
+    + re.escape(OUTCOME_TERMS)
+)
+
+
+def outcome_query(companies, after: float) -> str:
+    """The bounded search for outcome mail from up to ten companies since a time."""
+    names = [" ".join(re.sub(r'["\\]', " ", str(c)).split())[:80] for c in companies]
+    if not 1 <= len(names) <= 10 or not all(names) or int(after) <= 0:
+        raise PortalDataError("gmail_query_invalid", "结果邮件查询须有公司名和起始时间。")
+    return f"after:{int(after)} (" + " OR ".join(f'"{n}"' for n in names) + f") {OUTCOME_TERMS}"
+
+
+def _company_query(query) -> bool:
+    """A search scoped to named companies, whose own mail may come from any sender."""
+    return isinstance(query, str) and any(
+        pattern.fullmatch(query) for pattern in (_CONFIRMATION_QUERY, _OUTCOME_QUERY)
+    )
 
 
 class _EvidenceError(ValueError):
@@ -80,9 +112,9 @@ class _EvidenceError(ValueError):
 def validate_recommendation_query(query: str) -> str:
     """Keep captures in the fixed recommendation senders and an explicit time range.
 
-    A company confirmation search (``confirmation_query``) is the one other shape.
+    A company confirmation or outcome search is the one other shape.
     """
-    if isinstance(query, str) and _CONFIRMATION_QUERY.fullmatch(query):
+    if _company_query(query):
         return query
     senders = RECOMMENDATION_QUERY.partition(" ")[2]
     if isinstance(query, str) and query.endswith(f" {senders}"):
@@ -197,11 +229,22 @@ def _verified_capture(
         or output["status"] not in {"readable", "no_matches", "unavailable"}
     ):
         raise _EvidenceError("model_output_invalid")
-    calls = _tool_calls(raw, {"gmail.search_emails", "gmail.read_email"})
+    calls = [
+        call
+        for call in _tool_calls(raw, {"gmail.search_emails", "gmail.read_email"})
+        # 2026-12-10: a call the connector refused for its missing link_id read nothing.
+        if not (call.get("status") == "failed" and "link_id" in str(call.get("error")))
+    ]
     searches = [call for call in calls if call.get("tool") == "gmail.search_emails"]
     if len(searches) != 1:
         raise _EvidenceError("search_evidence_invalid")
     search = searches[0]
+    for call in calls:
+        # 2026-12-10: the connector adds its own link_id to every call it records.
+        if isinstance(call.get("arguments"), dict) and isinstance(
+            call["arguments"].get("link_id"), str
+        ):
+            call["arguments"] = {k: v for k, v in call["arguments"].items() if k != "link_id"}
     expected_arguments = {"query": query, "max_results": max_results}
     if page_token is not None:
         expected_arguments["next_page_token"] = page_token
@@ -273,7 +316,8 @@ def _verified_capture(
             raise _EvidenceError("mail_metadata_invalid")
         sender = headers.get("from", "")
         address = parseaddr(sender)[1].lower()
-        if not _recommendation_sender(address):
+        if not _recommendation_sender(address) and not _company_query(query):
+            # 2026-12-10: company mail had always failed here, so no confirmation was read.
             raise _EvidenceError("sender_not_allowed")
         message = normalize_message(
             {

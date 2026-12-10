@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -215,6 +216,7 @@ class ApplicationPipeline:
         self._computer_use_runs = {}
         self._salary_runs = {}
         self._confirmation_reads = {}
+        self._outcome_read = None
         # Automatic takeover is on but could not be configured at startup (MC-22).
         self.takeover_unavailable_reason = takeover_unavailable_reason
         self.path = Path(flow.root) / "pipeline.json"
@@ -3120,6 +3122,7 @@ class ApplicationPipeline:
                 return
             if state.get("queue_mode"):
                 self._watch_parked_confirmations(state)
+                self._watch_outcomes(state)
                 # The last filled job held the queue; a Submit elsewhere freed a slot.
                 if self._park_for_submit(state):
                     return
@@ -4419,6 +4422,25 @@ class ApplicationPipeline:
             record["thread"].start()
             item["confirmation_poll_at"] = time.time() + CONFIRMATION_POLL
             self._save(state)
+
+    def _watch_outcomes(self, state):
+        """Every few hours, record rejections and invitations from company mail (2026-12-10)."""
+        outcomes = (self.computer_use or {}).get("outcomes")
+        if outcomes is None or (self._outcome_read is not None and self._outcome_read.is_alive()):
+            return
+        if time.time() < state.get("outcome_poll_at", 0):
+            return
+        from .application_outcomes import OUTCOME_POLL, sweep
+
+        state["outcome_poll_at"] = time.time() + OUTCOME_POLL
+        self._save(state)
+
+        def work():
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError, PortalDataError):
+                sweep(self.flow.applications, outcomes["read"], outcomes["state"])
+
+        self._outcome_read = threading.Thread(target=work, name="outcome-mail", daemon=True)
+        self._outcome_read.start()
 
     def _mark_applied(self, item, by):
         if not item.get("application_id"):

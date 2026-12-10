@@ -732,6 +732,7 @@ def _assemble(
             # everyday Chrome; TOMORROWSTAR_ISOLATED_BROWSER=1 keeps the old Worker path.
             from .application_computer_use import APPLY_FOLDER, open_job_page
             from .application_computer_use import read_confirmations as _read_confirmations
+            from .application_outcomes import read_outcome_mail
             from .employer_page_search import research_salary
 
             executable = os.environ.get("TOMORROWSTAR_CODEX_EXECUTABLE")
@@ -751,6 +752,11 @@ def _assemble(
                     "confirmations": partial(
                         _read_confirmations, root=Path(worker_root) / "confirmation-mail"
                     ),
+                    # Rejections and invitations follow the company's mail (2026-12-10).
+                    "outcomes": {
+                        "read": partial(read_outcome_mail, root=Path(worker_root) / "outcome-mail"),
+                        "state": Path(worker_root) / "outcome-mail.json",
+                    },
                 }
                 if worker_live
                 and worker_root is not None
