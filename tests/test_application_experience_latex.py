@@ -988,3 +988,27 @@ def test_business_plan_is_required_and_reaches_writers_and_final_review(full_lat
     assert changed["completed_experience_ids"] == []
     with pytest.raises(PortalDataError):
         generation.adopt_generation(store, state["id"])
+
+
+def test_default_selection_covers_weighted_requirements_not_the_planners_picks():
+    from career_evidence_graph.application_experience_latex import covering_experiences
+
+    def req(group, weight, share=1):
+        return {
+            "scoring_framework": {
+                "group": {"id": group, "weight": weight, "requirements": [{}] * share}
+            }
+        }
+
+    requirements = [req("alpha", 30), req("python", 8), req("sql", 8), req("rigour", 5)]
+    evidence = {
+        "0": ["quant", "options"],
+        "1": ["quant", "physics", "web"],
+        "2": ["web"],
+        "3": ["physics"],
+    }
+    picked = covering_experiences(
+        requirements, evidence, planned=["quant", "options", "physics"], limit=3
+    )
+    assert picked == ["quant", "options", "web"]
+    assert covering_experiences(requirements, {}, planned=["quant"]) == []

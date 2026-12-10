@@ -386,6 +386,51 @@ def _packet_experiences(payload):
     return found
 
 
+DEFAULT_EXPERIENCES = 4
+
+
+def covering_experiences(requirements, evidence, planned=(), limit=DEFAULT_EXPERIENCES):
+    """The experiences that cover this job's weighted requirements best, in pick order.
+
+    2026-12-10 (user decision): the default choice follows requirement coverage, not
+    the planner's picks (Point72 got a quantum project for Python and rigour while
+    a SQL project stayed unchosen). Each requirement weighs its group's share; a
+    requirement already shown counts half as much again, so a second experience for
+    a core requirement still beats a first one for a minor requirement only when
+    the core weight is large. The planner's order breaks ties.
+    """
+    weights = []
+    for requirement in requirements:
+        group = (requirement.get("scoring_framework") or {}).get("group") or {}
+        share = len(group.get("requirements") or []) or 1
+        weight = float(
+            group.get("weight") or (1 if requirement.get("importance") == "required" else 0.5)
+        )
+        weights.append(weight / share)
+    rank = {candidate: at for at, candidate in enumerate(planned)}
+    covers = {}
+    for index in range(len(requirements)):
+        for candidate in evidence.get(str(index), []):
+            covers.setdefault(candidate, set()).add(index)
+    shown = [0] * len(requirements)
+    picked = []
+    while len(picked) < limit:
+        gains = {
+            candidate: sum(weights[index] * 0.5 ** shown[index] for index in rows)
+            for candidate, rows in covers.items()
+            if candidate not in picked
+        }
+        if not gains:
+            break
+        best = max(gains, key=lambda c: (round(gains[c], 9), -rank.get(c, len(rank)), c))
+        if gains[best] <= 0:
+            break
+        picked.append(best)
+        for index in covers[best]:
+            shown[index] += 1
+    return picked
+
+
 def selection_overview(state):
     """What a high-value job's user reviews first (2026-11-12, user decision).
 
@@ -409,9 +454,12 @@ def selection_overview(state):
         )
     chosen = state.get("user_selection") or state.get("previous_selection") or {}
     evidence = chosen.get("evidence") or _cited_evidence(payload)
-    selected = chosen.get("experiences") or [
+    planned = [
         row["candidate_id"] for row in (state.get("writing_plan") or {}).get("assignments", [])
     ]
+    selected = chosen.get("experiences") or (
+        covering_experiences(payload["requirements"], evidence, planned) or planned
+    )
     return {
         "stage": "selection",
         "requirements": [
