@@ -90,6 +90,9 @@ _LEGAL = re.compile(
 )
 
 
+_PLACEHOLDERS = {"", "unknown", "n/a", "na", "none", "tbd", "company", "confidential"}
+
+
 def company_name(company: str) -> str:
     """The name a company's own mail uses: legal suffixes removed, one word kept."""
     name = " ".join(re.sub(r'["\\]', " ", str(company or "")).split())[:80]
@@ -159,7 +162,11 @@ def match(email: dict, records: list[dict], every: list[dict] | None = None) -> 
         record
         for record in records
         if _names(haystack, company_name(record.get("company")).casefold())
-        and (sent is None or _applied_on(record) is None or _applied_on(record) <= sent)
+        # Without both dates the mail may predate the application (a June calendar
+        # invite was taken for a Turing application with no date, 2026-12-10).
+        and sent is not None
+        and _applied_on(record) is not None
+        and _applied_on(record) <= sent
     ]
     companies = {company_name(r.get("company")).casefold() for r in found}
     if len(companies) > 1:
@@ -199,7 +206,13 @@ def sweep(applications, read, state_path, *, now=None) -> list[dict]:
     every = [
         r for r in applications.list_applications() if r.get("status") not in {"drafting", "closed"}
     ]
-    records = [r for r in every if r.get("status") in OPEN_STATUSES]
+    # A placeholder company matched "unknown sender" in a calendar invite (2026-12-10).
+    records = [
+        r
+        for r in every
+        if r.get("status") in OPEN_STATUSES
+        and company_name(r.get("company")).casefold() not in _PLACEHOLDERS
+    ]
     names = sorted({company_name(r.get("company")) for r in records} - {""})
     earliest = min(
         (d for d in (_applied_on(r) for r in records) if d is not None),

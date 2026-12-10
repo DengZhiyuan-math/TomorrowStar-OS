@@ -200,3 +200,16 @@ def test_a_company_with_several_tracked_roles_needs_the_role_named():
     decline = mail("Thomson Reuters Application Update", "Research Intern: not been selected.")
     assert match(decline, [open_one]) == open_one
     assert match(decline, [open_one], every) is None
+
+
+def test_placeholder_companies_and_undated_applications_never_match(tmp_path):
+    invite = mail("Invitation from an unknown sender: Deng and Peter", "Invitation to a call")
+    store = Store(
+        [
+            record("u", "unknown", "unknown"),
+            record("t", "Turing", "Mathematics Expert", status="assessment_pending", date=""),
+        ]
+    )
+    turing = mail("Turing call", "We would like to invite you to an interview call.")
+    page = {"status": "readable", "emails": [invite, turing | {"message_id": "m2"}]}
+    assert sweep(store, lambda q, t: page, tmp_path / "s.json", now=1797000000) == []
