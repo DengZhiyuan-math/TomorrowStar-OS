@@ -136,6 +136,8 @@ def _same_job_text(body: str, description: str) -> bool:
     2026-11-08 (Mistral): only heading case, two dropped inline links and the
     reader's appended structured fields differed. Those, punctuation and whitespace
     are ignored; every word of the description must still match, in order.
+    2026-12-11 (BOCHK): a JD made only of structured blocks lost all of them and
+    never matched itself; the first block always stays.
     """
     from .application_job_source import STRUCTURED_FIELDS
 
@@ -143,7 +145,7 @@ def _same_job_text(body: str, description: str) -> bool:
 
     def words(text):
         blocks = [block for block in re.split(r"\n\s*\n", text.strip()) if block.strip()]
-        while blocks and blocks[-1].strip().splitlines()[0].strip().casefold() in labels:
+        while len(blocks) > 1 and blocks[-1].strip().splitlines()[0].strip().casefold() in labels:
             blocks.pop()
         text = re.sub(r"https?://\S+", " ", " ".join(blocks))
         return re.sub(r"[\W_]+", " ", text).casefold().split()

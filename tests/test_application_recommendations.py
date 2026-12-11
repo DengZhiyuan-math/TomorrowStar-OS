@@ -1270,3 +1270,12 @@ def test_a_read_cut_off_by_a_restart_can_be_closed_and_read_again(recommendation
     assert store.abandon_pending_acquisition(row["id"])
     assert store.snapshot()["recommendations"][0]["acquisition_checkpoint"] == "failed"
     assert store.begin_acquisition(row["id"], row["revision"], retry=True)["status"] == "fetch"
+
+
+def test_a_jd_made_only_of_structured_blocks_matches_itself():
+    """2026-12-11 (BOCHK): every block was stripped as reader metadata, so it never matched."""
+    from career_evidence_graph.application_recommendations import _same_job_text
+
+    jd = "Responsibilities\nLead business banking segments.\n\nJob location\nHong Kong"
+    assert _same_job_text(jd, jd)
+    assert not _same_job_text(jd.replace("Lead", "Run"), jd)
