@@ -133,14 +133,17 @@ def _item_interval(row):
 # 2026-12-10 (user decision): requirement groups act as screening gates (noisy-AND),
 # so adjacent strengths no longer make up for a missing core requirement. A fit at the
 # supported floor passes its gate; GATE_LEAK keeps one unmet item from closing a gate.
+# 2026-12-11 (user decision): a partial fit passes on the square of its share, so
+# several adjacent partials no longer read as a half match.
 GATE_LEAK = 0.1
 GATE_FULL = 0.75
 GATE_STRENGTH = 2
+GATE_CURVE = 2
 
 
 def _gate(fit):
     """Probability of passing one requirement's gate from its fit fraction."""
-    return GATE_LEAK + (1 - GATE_LEAK) * min(1.0, float(fit) / GATE_FULL)
+    return GATE_LEAK + (1 - GATE_LEAK) * min(1.0, float(fit) / GATE_FULL) ** GATE_CURVE
 
 
 def _group_interval(group, rows):

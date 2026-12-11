@@ -363,7 +363,7 @@ def test_failed_call_never_retries_same_directory(tmp_path, application, failure
     [
         ("all", ["supported", "gap"], (100 / 11, 100 / 11, "conflict")),
         ("any", ["supported", "gap"], (100, 100, "supported")),
-        ("all", ["supported", "partial"], (69.697, 69.697, "needs_input")),
+        ("all", ["supported", "partial"], (49.495, 49.495, "needs_input")),
         ("any", ["gap", "unknown"], (0, 100, "needs_input")),
         ("any", ["gap", "gap"], (0, 0, "conflict")),
     ],
@@ -395,9 +395,9 @@ def test_all_any_eligibility_and_uncertainty(
     [
         # The model's fit is kept inside its judgment's band, in steps of 5.
         # 2026-12-10: a fit at the supported floor passes its gate.
-        ({"judgment": "partial", "fit_score": 62}, (81.818, 81.818)),
+        ({"judgment": "partial", "fit_score": 62}, (67.273, 67.273)),
         ({"judgment": "partial", "fit_score": 95}, (100, 100)),
-        ({"judgment": "unknown", "fit_score": 40}, (27.273, 27.273)),
+        ({"judgment": "unknown", "fit_score": 40}, (12.727, 12.727)),
         ({"judgment": "gap", "fit_score": 30}, (9.0909, 9.0909)),
         # An unread source or a withheld citation is not evidence of absence.
         (
@@ -411,7 +411,7 @@ def test_all_any_eligibility_and_uncertainty(
                 "proposed_judgment": "partial",
                 "proposed_fit_score": 60,
             },
-            (9.0909, 81.818),
+            (9.0909, 67.273),
         ),
     ],
 )
@@ -604,7 +604,7 @@ def nested_output(application, output, texts=None, alternatives=None):
         (["supported", "supported", "gap"], (100, 100, "supported")),
         (["gap", "supported", "gap"], (100 / 11, 100 / 11, "conflict")),
         (["supported", "unknown", "gap"], (100 / 11, 100, "needs_input")),
-        (["gap", "gap", "partial"], (48.485, 48.485, "needs_input")),
+        (["gap", "gap", "partial"], (24.242, 24.242, "needs_input")),
     ],
 )
 def test_nested_phd_and_two_years_or_five_years(tmp_path, application, output, judgments, expected):
@@ -875,7 +875,7 @@ def test_well_short_experience_skips_unless_the_rest_reaches_80(tmp_path, applic
     rows = _experience_rows(tmp_path, application, output, ("partial", 40))
     score = calculate_framework_score(rows)
     reach = experience_reach({"requirements": rows}, rows)
-    assert (score["upper"], reach) == pytest.approx((9.34, 41.24), abs=0.01)
+    assert (score["upper"], reach) == pytest.approx((6.00, 18.34), abs=0.01)
     assert score_tier(score, reach=reach) == "skip"
     rows[0].update(judgment="supported", fit_score=75)
     reach = experience_reach({"requirements": rows}, rows)
