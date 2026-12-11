@@ -21,6 +21,9 @@ def _process(events, output=None, calls=None):
     return process
 
 
+_PROFILE_PHASES = ["profile", "profile-retry", "profile-retry-2", "profile-retry-3"]
+
+
 def _tool(identifier, name, arguments, data):
     return {
         "type": "item.completed",
@@ -349,8 +352,8 @@ def test_unknown_profile_never_admits_mail_search_even_when_model_claims_readabl
     assert result["status"] == "unavailable"
     assert result["reason"] == "mailbox_identity_unavailable"
     assert result["emails"] == []
-    # One read-only profile retry (2026-11-08); no search either way.
-    assert phases == ["profile", "profile-retry"]
+    # Read-only profile retries (2026-11-08, 2026-12-11); no search either way.
+    assert phases == _PROFILE_PHASES
 
 
 @pytest.mark.parametrize(
@@ -389,7 +392,7 @@ def test_conflicting_connector_profile_address_fields_do_not_choose_one_account(
     result = read_recommendation_emails(tmp_path / "capture", runner=process, verify_account=True)
     assert result["status"] == "unavailable"
     assert result["reason"] == "mailbox_identity_unavailable"
-    assert phases == ["profile", "profile-retry"]
+    assert phases == _PROFILE_PHASES
 
 
 def test_a_profile_call_without_the_gmail_tool_is_retried_once(tmp_path):
@@ -1064,3 +1067,19 @@ def test_processing_model_claim_and_thread_archive_cannot_confirm_success(tmp_pa
             runner=_process(events, {"status": "complete"}),
         )
         assert result["status"] == "needs_recheck"
+
+
+def test_a_search_run_whose_gmail_tools_had_not_loaded_runs_again(tmp_path):
+    """2026-12-11: about half of the Codex runs started before the Gmail tools loaded."""
+    from career_evidence_graph.application_gmail import read_recommendation_emails
+
+    runs = []
+
+    def process(argv, **kwargs):
+        if argv[-1] != "--version":
+            runs.append(argv)
+        return _process([] if len(runs) == 1 else _mail_events())(argv, **kwargs)
+
+    result = read_recommendation_emails(tmp_path / "capture", runner=process)
+    assert result["status"] == "readable"
+    assert len(runs) == 2

@@ -465,17 +465,18 @@ def _read_mailbox_identity(directory: Path, runner) -> str:
 
 
 def _verified_mailbox_identity(directory: Path, runner) -> str:
-    """Read the connector profile, once more if the first call saw no Gmail tool.
+    """Read the connector profile, again while a call saw no Gmail tool.
 
-    2026-11-08: about a third of Codex calls started before the Gmail connector
-    loaded and answered unavailable; get_profile is read-only, so one retry is safe.
+    2026-11-08: Codex calls can start before the Gmail connector loads and answer
+    unavailable; on 2026-12-11 about half did. get_profile is read-only, so retries are safe.
     """
-    try:
-        return _read_mailbox_identity(directory / "profile", runner)
-    except _EvidenceError as error:
-        if str(error) != "mailbox_identity_unavailable":
-            raise
-    return _read_mailbox_identity(directory / "profile-retry", runner)
+    for name in ("profile", "profile-retry", "profile-retry-2"):
+        try:
+            return _read_mailbox_identity(directory / name, runner)
+        except _EvidenceError as error:
+            if str(error) != "mailbox_identity_unavailable":
+                raise
+    return _read_mailbox_identity(directory / "profile-retry-3", runner)
 
 
 def read_recommendation_emails(
@@ -605,19 +606,23 @@ def read_recommendation_emails(
             )
         if admit_search is not None and not admit_search():
             raise _EvidenceError("reader_interrupted")
-        model_result = run_codex_exec(
-            CodexCLIConfig(
-                schema_version="codex-cli-config/v1",
-                workspace=directory,
-                output_schema=schema_path,
-                drift_limitation_reason="Unpinned transport; exact private tool trace retained.",
-            ),
-            prompt,
-            runner=transport,
-            environment=dict(os.environ),
-            timeout_seconds=180,
-            allow_non_repository=True,
-        )
+        # A run whose Gmail tools had not loaded called nothing, so running again is safe.
+        for _attempt in range(3):
+            model_result = run_codex_exec(
+                CodexCLIConfig(
+                    schema_version="codex-cli-config/v1",
+                    workspace=directory,
+                    output_schema=schema_path,
+                    drift_limitation_reason="Unpinned transport; private tool trace retained.",
+                ),
+                prompt,
+                runner=transport,
+                environment=dict(os.environ),
+                timeout_seconds=180,
+                allow_non_repository=True,
+            )
+            if '"mcp_tool_call"' in model_result.raw_stdout_jsonl:
+                break
         payload = model_result.model_dump(mode="json")
         raw = model_result.raw_stdout_jsonl
         try:
