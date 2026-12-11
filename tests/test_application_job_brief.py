@@ -945,3 +945,14 @@ def test_a_lightly_reworded_quote_names_the_one_close_jd_sentence():
     )
     with pytest.raises(PortalDataError):
         _literal_jd_quote("We’re hiring engineers for a legacy project.", jd)
+
+
+def test_a_quote_with_another_preposition_names_its_jd_line():
+    # 2026-12-11, NCR Voyix: "with" for the JD's "in" rejected the whole brief.
+    from career_evidence_graph.application_job_brief import _literal_jd_quote
+
+    jd = "Experience in Go or Node - Mandatory,\nExperience in MySQL or PostgreSQL - Mandatory"
+    quote = "Experience with MySQL or PostgreSQL - Mandatory"
+    assert _literal_jd_quote(quote, jd) == "Experience in MySQL or PostgreSQL - Mandatory"
+    with pytest.raises(PortalDataError):
+        _literal_jd_quote("Experience with Oracle or PostgreSQL - Mandatory", jd)

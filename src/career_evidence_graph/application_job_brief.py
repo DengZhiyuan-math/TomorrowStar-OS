@@ -177,6 +177,8 @@ PRONOUNS = {
     for pronoun in ("we", "you", "they", "our", "your", "their")
     for suffix in ("", "'re", "\u2019re", "'ll", "\u2019ll", "'ve", "\u2019ve")
 }
+# "Experience with MySQL" for the JD's "Experience in MySQL" (2026-12-11, NCR Voyix).
+PREPOSITIONS = {"with", "within", "from", "into", "onto", "upon", "about"}
 
 
 def _reworded_jd_sentence(wanted, jd, words):
@@ -194,7 +196,9 @@ def _reworded_jd_sentence(wanted, jd, words):
             have = words(passage)
             # Only short function words may differ ("an", "you"); a changed content
             # word ("staging" for "production") keeps the quote rejected.
-            if have and {word for word in wanted if len(word) > 3} - PRONOUNS <= set(have):
+            if have and {word for word in wanted if len(word) > 3} - PRONOUNS - PREPOSITIONS <= set(
+                have
+            ):
                 scored.append((SequenceMatcher(None, wanted, have).ratio(), passage))
     scored.sort(key=lambda row: row[0], reverse=True)
     if not scored or scored[0][0] < 0.8:
