@@ -168,12 +168,21 @@ def ended_without_answer(directory: Path) -> bool:
     )
 
 
+# 2026-12-11, FreshtechIT: Codex prints this notice on every non-interactive run; a
+# match call that timed out showed it as the reason it failed.
+_APPROVAL_NOTICE = re.compile(
+    r"WARNING: This thread is configured to ask a human for approval\..*?(?=\n(?!- )|\Z)",
+    re.S,
+)
+
+
 def failure_reason(directory: Path) -> str | None:
     """What a failed call under ``directory`` said went wrong, for the user, or None.
 
     2026-11-11, ZKB: the queue said only that the analysis failed validation while
     the record held Codex's usage-limit message and when it resets.
     """
+    silent = None
     for files in (PAGE, JOB_BRIEF, EVALUATION):
         for prompt in Path(directory).rglob(files.prompt):
             if prompt.is_symlink() or verdict(prompt.parent, files) not in {
@@ -197,10 +206,13 @@ def failure_reason(directory: Path) -> str | None:
             limit = re.search(r"usage limit.*?try again at ([^.\n]+(?:\.\d+)?[^.\n]*)", text)
             if limit:
                 return f"模型账号用量额度已用完，{limit[1].strip()} 后可继续"
-            detail = (messages or [str(receipt.get("redacted_stderr") or "")])[-1].strip()
+            stderr = _APPROVAL_NOTICE.sub("", str(receipt.get("redacted_stderr") or ""))
+            detail = (messages or [stderr])[-1].strip()
             if detail:
                 return "模型调用失败：" + " ".join(detail.split())[:200]
-    return None
+            if '"turn.started"' in text and '"turn.completed"' not in text:
+                silent = "模型调用没有返回结果（超时或中断）"
+    return silent
 
 
 def failure_receipt(error) -> dict:

@@ -311,6 +311,20 @@ def test_a_failure_reason_quotes_the_model_error(call_dir):
     assert model_call.failure_reason(call_dir / "missing") is None
 
 
+def test_a_call_that_never_answered_is_not_blamed_on_the_approval_notice(call_dir):
+    """2026-12-11, FreshtechIT: a timed-out match showed Codex's approval notice."""
+    notice = (
+        "WARNING: This thread is configured to ask a human for approval. `codex exec` runs"
+        " non-interactively and immediately rejects approval requests it receives.\n"
+        "- To review requests yourself, run this turn from the TUI.\n"
+    )
+    stdout = STARTED + "\n" + json.dumps({"type": "turn.started"}) + "\n"
+    error = CodexCLIError("Codex CLI timed out", raw_stdout_jsonl=stdout, redacted_stderr=notice)
+    with pytest.raises(CodexCLIError):
+        model_call.send(call_dir, PAGE, raising(error), None, "p")
+    assert model_call.failure_reason(call_dir) == "模型调用没有返回结果（超时或中断）"
+
+
 def test_a_call_ended_before_its_result_was_saved_has_no_failure_reason(call_dir):
     """2026-11-16, Zurich: an App restart left a sent JD reading without a result file."""
     assert not (call_dir / PAGE.result).exists()
