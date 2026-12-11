@@ -95,6 +95,9 @@ def _explicit_pasted_job_url(text):
     return ""
 
 
+RECOMMENDATION_WINDOW_DAYS = 14
+
+
 class ApplicationIntakeService:
     """One private writer and one serial runner, started only by refresh()."""
 
@@ -579,7 +582,10 @@ class ApplicationIntakeService:
             window_context = f"{start.isoformat()} — {end.isoformat()} (UTC)"
         if query is None:
             end = datetime.now(UTC).date() + timedelta(days=1)
-            return self._scope(after=(end - timedelta(days=7)).isoformat(), before=end.isoformat())
+            # 2026-12-11: reads failed 12-03..12-11, and a 7-day window dropped the oldest
+            # waiting alerts; 14 days span such an outage, and seen messages are skipped.
+            start = end - timedelta(days=RECOMMENDATION_WINDOW_DAYS)
+            return self._scope(after=start.isoformat(), before=end.isoformat())
         query = validate_recommendation_query(query)
         window = window_context or query.split(" (from:", 1)[0]
         if not isinstance(window, str) or not 1 <= len(window) <= 256:
