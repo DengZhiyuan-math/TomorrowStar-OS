@@ -108,6 +108,21 @@ def test_reader_builds_mail_from_real_search_and_read_results(tmp_path):
     assert result["provenance"]["tool_call_ids"] == ["search-1", "read-1"]
 
 
+@pytest.mark.parametrize(
+    ("link", "status"), [("TomorrowStar", "readable"), ("link_other_account", "unavailable")]
+)
+def test_calls_must_name_the_tomorrowstar_mailbox_when_they_carry_a_link(tmp_path, link, status):
+    from career_evidence_graph.application_gmail import GMAIL_LINK_ID, read_recommendation_emails
+
+    link = GMAIL_LINK_ID if link == "TomorrowStar" else link
+    events = _mail_events()
+    for event in events:
+        event["item"]["arguments"] = {"link_id": link, **event["item"]["arguments"]}
+    result = read_recommendation_emails(tmp_path / "capture", runner=_process(events))
+    assert result["status"] == status
+    assert GMAIL_LINK_ID in (tmp_path / "capture" / "prompt.txt").read_text()
+
+
 def test_reader_retains_connector_cursor_and_capture_completeness(tmp_path):
     from career_evidence_graph.application_gmail import read_recommendation_emails
 
