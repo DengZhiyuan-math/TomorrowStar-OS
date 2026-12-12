@@ -78,8 +78,13 @@ def efinancialcareers_capture(capture: dict, state, job_id: str) -> dict:
     """Turn the page's job data into a receipt; an unreadable page stays one."""
     if not isinstance(state, dict):
         return _finish(capture)
-    job = _body(state, f"https://job-branding-facade.efinancialcareers.com/job/{job_id}")
+    prefix = f"https://job-branding-facade.efinancialcareers.com/job/{job_id}"
+    job = _body(state, prefix)
     if not job:
+        # 2026-12-12: a removed job's page still opens, with the job call answered 410.
+        entry = next((value for key, value in state.items() if key.startswith(prefix)), None)
+        if isinstance(entry, dict) and entry.get("status") in (404, 410):
+            return _finish(capture | {"acquisition_status": "expired"})
         return _finish(capture)
     expires = str(job.get("expiration_date") or "")
     with suppress(ValueError):

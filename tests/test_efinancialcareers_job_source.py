@@ -64,6 +64,11 @@ def test_internal_application_keeps_the_job_board_page_and_expired_job_is_marked
         JOB, read=lambda url: _state(expires="2020-01-01T00:00:00Z")
     )
     assert expired["acquisition_status"] == "expired"
+    # 2026-12-12: a removed job's page still opens; its job call answers 410.
+    removed = {"https://job-branding-facade.efinancialcareers.com/job/25030395": {"status": 410}}
+    assert read_efinancialcareers_job(JOB, read=lambda url: removed)["acquisition_status"] == (
+        "expired"
+    )
 
 
 def test_unreadable_page_stays_a_receipt():
