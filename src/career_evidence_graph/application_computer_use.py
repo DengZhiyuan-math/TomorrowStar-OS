@@ -153,8 +153,18 @@ async function pick(control, option) {
   await look();
   return 'Clicked ' + hit[0] + ' ' + hit[1] + '\nField now: ' + (tree.get(control) || '?');
 }
+async function go(url, newTab = false) {
+  if (newTab) await sky.press_key({ app: APP, key: 'super+t' });
+  const bar = await waitFor('Address and search bar', 'text field');
+  if (!bar) return 'No address bar found; take a screenshot.';
+  await sky.set_value({ app: APP, element_index: bar[0], value: url });
+  await sky.press_key({ app: APP, key: 'Return' });
+  await pause(1500);
+  await look();
+  return 'Opened ' + url + '\nAddress bar: ' + (tree.get(bar[0]) || '?');
+}
 Object.assign(globalThis,
-  { APP, tree, fresh, pause, norm, look, find, show, waitFor, upload, pick });
+  { APP, tree, fresh, pause, norm, look, find, show, waitFor, upload, pick, go });
 await look();
 return 'Ready. Form fields:\n' + [...tree].filter(([, line]) =>
   /text field|text area|combo box|pop up button|check box|radio button|button/.test(line))
@@ -175,19 +185,21 @@ Computer Use API and defines global helpers, so you never need to inspect the AP
 var {{ sky }} = await import('@oai/sky');
 nodeRepl.write(await (await import('{setup_url}')).default(sky, nodeRepl));
 - sky.click({{app: APP, element_index}}), sky.set_value({{app: APP, element_index,
-  value}}), sky.type_text({{app: APP, text}}), sky.press_key({{app: APP, key}}),
+  value}}), sky.press_key({{app: APP, key}}),
   sky.scroll({{app: APP, element_index, direction, amount}}).
 - look() refreshes the accessibility tree; show(text, role) lists matching
   elements as "id line"; find(text, role) returns [id, line] pairs, best first.
 - upload(control_id, path) attaches a file through the file chooser.
 - pick(control_id, option_text) opens a dropdown or list and clicks the option.
+- go(url, newTab) opens url in the current tab, or in a new tab when newTab is true.
 Read the page as text through look() and show(); take a screenshot only when the
 text is unclear. Fill several text fields in one call with set_value. Use pick for
 every dropdown and upload for every file; follow their reply when one reports a
 problem.
-To replace a field's text, use sky.set_value with the whole new value. Never press
-super+a, cmd+a or ctrl+a: Computer Use types them into the page as the letter "a"
-(2026-12-12: fields filled as "Co-Founderaaaaaaaaa").
+Enter all text with sky.set_value, the whole new value at once, and open addresses
+with go(). Never call sky.type_text and never press super+a, cmd+a or ctrl+a: on
+this Mac typed keys arrive as the letter "a" (2026-12-12: an address typed as
+"httpsaaaaaaaaaa", fields filled as "Co-Founderaaaaaaaaa").
 
 Browser: use the user's everyday Google Chrome. When page_opened is true, the program
 has just opened job_url in the frontmost Chrome tab: start there, without typing the

@@ -68,7 +68,10 @@ def test_a_fill_runs_codex_with_the_users_own_configuration(tmp_path, monkeypatc
     assert "async function upload(control, path)" in setup and "PathTextField" in setup
     # 2026-12-12: the first call imports the helpers instead of retyping them.
     assert (run_dir / "setup.mjs").as_uri() in prompt and "async function" not in prompt
-    assert 'as the letter "a"' in prompt
+    # 2026-12-12: type_text put "httpsaaaaaaaaaa" in the address bar; text goes in by
+    # set_value and addresses through go().
+    assert 'as the letter "a"' in prompt and "Never call sky.type_text" in prompt
+    assert "go(url, newTab)" in prompt and "async function go(url" in setup
     assert "human pace" not in prompt
     disabled = {process.argv[i + 1] for i, arg in enumerate(process.argv) if arg == "--disable"}
     assert disabled == {"shell_tool", "unified_exec"}
@@ -277,7 +280,8 @@ def test_the_effort_trial_alternates_and_then_ends(tmp_path):
 FAKE_SKY = r"""
 const calls = [];
 const pages = {
-  start: 'Window "Apply"\n0 standard window Apply\n10 pop up button Language\n'
+  start: 'Window "Apply"\n0 standard window Apply\n5 text field (settable) Address and '
+    + 'search bar, Value: jobs.example\n10 pop up button Language\n'
     + '11 button Upload CV\n50 text We work in English and German.',
   menu: 'The following is a diff from the previous accessibility tree for Window: "Apply"\n'
     + '+\t80 menu item German\n+\t81 menu item English',
@@ -327,6 +331,7 @@ def test_the_helpers_pick_new_options_and_attach_through_the_chooser(tmp_path):
         + "\nout.push(await pick(10, 'English'));"
         + "\nout.push('TREE ' + tree.get(10) + ' | ' + tree.has(80));"
         + "\nout.push(await upload(11, '~/Apply/CV.pdf'));"
+        + "\nout.push(await go('https://jobs.example/2', true));"
         + "\nconsole.log(JSON.stringify({ out, calls }));\n"
     )
     result = json.loads(
@@ -346,7 +351,11 @@ def test_the_helpers_pick_new_options_and_attach_through_the_chooser(tmp_path):
         "set 172 /Users/u/Apply/CV.pdf",
         "key Return",
         "click 238",
+        "key super+t",
+        "set 5 https://jobs.example/2",
+        "key Return",
     ]
+    assert out[4].startswith("Opened https://jobs.example/2")
 
 
 def test_a_refill_keeps_the_staged_file_itself_and_rewrites_a_changed_one(tmp_path):
