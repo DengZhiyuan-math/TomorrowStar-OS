@@ -792,7 +792,7 @@ class ApplicationPipeline:
             item = next(
                 (
                     row
-                    for row in self._awaiting_submit(state)
+                    for row in current_job.parked(state)
                     if application_id in {row.get("application_id"), row.get("recommendation_id")}
                 ),
                 None,
@@ -811,29 +811,10 @@ class ApplicationPipeline:
 
     def _start_retry_fill(self, state):
         """Make a job the user asked to refill current and start its fill again."""
-        target = next(
-            (
-                row
-                for row in state["items"]
-                if row["status"] == "skipped"
-                and row.get("reason") == "retry_fill"
-                and row.get("pipeline_context")
-            ),
-            None,
-        )
+        target = current_job.refill_target(state)
         if target is None:
             return False
-        state.update(deepcopy(target["pipeline_context"]))
-        target["status"] = target.pop("retained_status")
-        target.pop("reason", None)
-        for key in ("computer_use", "resume_status", "wait_reason"):
-            state.pop(key, None)
-        state.update(
-            current_recommendation_id=target["recommendation_id"],
-            control="running",
-            status="starting_worker",
-            notification=None,
-        )
+        current_job.restore(state, target, refill=True)
         self._save(state)
         return True
 
@@ -1802,20 +1783,7 @@ class ApplicationPipeline:
             elif action == "return":
                 if state.get("current_recommendation_id") is not None:
                     self._leave_current(state, payload["request_id"] + ":leave")
-                context = deepcopy(target["pipeline_context"])
-                state.update(context)
-                state.update(
-                    current_recommendation_id=target["recommendation_id"], control="paused"
-                )
-                target["status"] = target.pop("retained_status")
-                if target.get("reason") in {
-                    "low_match_score",
-                    "experience_shortfall",
-                    "german_required",
-                    "nationality_required",
-                }:
-                    # Returning a low-score job is the user's decision to proceed.
-                    target["score_decision"] = target.get("score_analysis_id")
+                current_job.restore(state, target)
                 if state.get("worker_batch_id"):
                     task = self._task(state)
                     self.flow.worker_action(
@@ -2388,29 +2356,25 @@ class ApplicationPipeline:
                 "score": None,
             }
             state["items"].append(item)
-        keys = current_job.CURRENT_JOB_KEYS
         if state.get("computer_use"):
             # Stops a Computer Use fill that is still running for this job.
             self._pause_owned_worker(state)
-        item["pipeline_context"] = {key: deepcopy(state.get(key)) for key in keys}
-        item["retained_status"] = item["status"]
         if state.get("worker_batch_id"):
             task = self._task(state)
             self.flow.worker_action(
                 task["id"], task["revision"], "skip-current", {"request_id": request_id}
             )
-        item["status"] = "skipped"
-        for key in keys:
-            state.pop(key, None)
-        state.pop("submit_slot_wait", None)
-        state.update(
-            current_recommendation_id=None,
-            active_task_id=None,
-            transmission_authorization=None,
-            notification=None,
-            control="running",
-            status="selecting_job",
-        )
+        current_job.set_aside(state, item)
+        self._save(state)
+
+    def _drop_current(self, state, item, request_id, task_id=None):
+        """Set the Current Job aside for a program reason; outside queue mode only mark it."""
+        if state.get("queue_mode") and state.get("current_recommendation_id"):
+            if task_id is not None:
+                state["active_task_id"] = task_id
+            self._leave_current(state, request_id)
+        else:
+            item["status"] = "skipped"
         self._save(state)
 
     def _capture_mail(self, state, request_id):
@@ -2801,11 +2765,7 @@ class ApplicationPipeline:
         if reason is None:
             return application
         item["reason"] = reason
-        if state.get("queue_mode") and state.get("current_recommendation_id"):
-            self._leave_current(state, f"{reason}:{item['recommendation_id']}")
-        else:
-            item["status"] = "skipped"
-            self._save(state)
+        self._drop_current(state, item, f"{reason}:{item['recommendation_id']}")
         return None
 
     def _rebind_job_url(self, state, task):
@@ -3508,12 +3468,7 @@ class ApplicationPipeline:
                     if reach is not None and reach < EXPERIENCE_REACH_FLOOR
                     else "low_match_score"
                 )
-                if state.get("queue_mode") and state.get("current_recommendation_id"):
-                    state["active_task_id"] = item["task_id"]
-                    self._leave_current(state, "low-score:" + item["task_id"])
-                else:
-                    item["status"] = "skipped"
-                self._save(state)
+                self._drop_current(state, item, "low-score:" + item["task_id"], item["task_id"])
                 return
             if tier == "approve" and not decided:
                 state.update(active_task_id=item["task_id"], wait_reason="score_approval")
@@ -3643,12 +3598,7 @@ class ApplicationPipeline:
                     if _nationality_conflict(eligibility)
                     else "flow_eligibility_required"
                 )
-                if state.get("queue_mode") and state.get("current_recommendation_id"):
-                    state["active_task_id"] = task["id"]
-                    self._leave_current(state, "nationality:" + task["id"])
-                else:
-                    item["status"] = "skipped"
-                self._save(state)
+                self._drop_current(state, item, "nationality:" + task["id"], task["id"])
                 return
             if item["status"] == "needs_input":
                 state.update(
@@ -4147,14 +4097,6 @@ class ApplicationPipeline:
         else:
             self._stop(state, "needs_recheck", "Computer Use 未完成：" + summary)
 
-    @staticmethod
-    def _awaiting_submit(state):
-        return [
-            row
-            for row in state["items"]
-            if row["status"] == "skipped" and row.get("reason") == "awaiting_submit"
-        ]
-
     def _park_for_submit(self, state):
         """Leave a filled job waiting for the user's Submit and fill the next one.
 
@@ -4163,11 +4105,7 @@ class ApplicationPipeline:
         last one stays current, which stops the queue until a slot frees. Returns
         True when it parked the job.
         """
-        if (
-            not state.get("submit_slot_wait")
-            or state["status"] != "ready_for_review"
-            or len(self._awaiting_submit(state)) >= SUBMIT_WAIT_LIMIT - 1
-        ):
+        if not current_job.can_park(state, SUBMIT_WAIT_LIMIT):
             return False
         item = next(
             row
@@ -4185,7 +4123,7 @@ class ApplicationPipeline:
             return
         from .application_computer_use import confirmation_email
 
-        for item in self._awaiting_submit(state):
+        for item in current_job.parked(state):
             use = (item.get("pipeline_context") or {}).get("computer_use") or {}
             if not use.get("company") or not use.get("run_id"):
                 continue

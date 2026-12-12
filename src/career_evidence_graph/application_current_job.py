@@ -13,11 +13,16 @@ pipeline state and ``facts``, an object whose attributes the caller supplies
 - ``writing_retried``: whether unknown résumé or letter writing was just retried
 
 It performs no reads or writes itself; the Pipeline runs the named case.
+
+It also sets a Current Job aside into its queue entry and restores it, and owns
+the Parked Job rule (a filled job waiting for the user's Submit). The Pipeline
+makes the Worker calls around these state changes.
 """
 
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 
 from .application_explanations import adopted_analysis
 from .application_flow import legacy_analysis_failure
@@ -50,6 +55,11 @@ _ANALYSIS_WAITS = frozenset({"analysis_input_required", "analysis_result_unknown
 _IDLE_STEPS = frozenset({"waiting_for_mail", "selecting_job", "reading_email"})
 _MAIL_OPERATIONS = frozenset({"mail", "continue", "mail_cleanup"})
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
+
+# Leaving reasons where returning to the job is the user's decision to proceed.
+_SCORE_LEAVE_REASONS = frozenset(
+    {"low_match_score", "experience_shortfall", "german_required", "nationality_required"}
+)
 
 # What each Continue case means; the Pipeline has one handler per case.
 CONTINUE_CASES = frozenset(
@@ -305,3 +315,78 @@ def classify_continue(state, facts):
     ):
         return "resume_step"
     return "restart"
+
+
+def set_aside(state, item):
+    """Keep the Current Job in its queue entry and make the queue select the next job."""
+    item["pipeline_context"] = {key: deepcopy(state.get(key)) for key in CURRENT_JOB_KEYS}
+    item["retained_status"] = item["status"]
+    item["status"] = "skipped"
+    for key in CURRENT_JOB_KEYS:
+        state.pop(key, None)
+    state.pop("submit_slot_wait", None)
+    state.update(
+        current_recommendation_id=None,
+        active_task_id=None,
+        transmission_authorization=None,
+        notification=None,
+        control="running",
+        status="selecting_job",
+    )
+
+
+def restore(state, item, *, refill=False):
+    """Make a set-aside entry the Current Job again.
+
+    A return brings the job back exactly as it was, paused, and returning a job
+    left for its score is the user's decision to proceed. A refill (2026-11-21)
+    drops the old fill and its wait and starts filling again.
+    """
+    state.update(deepcopy(item["pipeline_context"]))
+    item["status"] = item.pop("retained_status")
+    if refill:
+        item.pop("reason", None)
+        for key in ("computer_use", "resume_status", "wait_reason"):
+            state.pop(key, None)
+        state.update(
+            current_recommendation_id=item["recommendation_id"],
+            control="running",
+            status="starting_worker",
+            notification=None,
+        )
+        return
+    state.update(current_recommendation_id=item["recommendation_id"], control="paused")
+    if item.get("reason") in _SCORE_LEAVE_REASONS:
+        item["score_decision"] = item.get("score_analysis_id")
+
+
+def is_parked(item):
+    """A Parked Job: filled, set aside, waiting for the user's Submit."""
+    return item["status"] == "skipped" and item.get("reason") == "awaiting_submit"
+
+
+def parked(state):
+    return [row for row in state["items"] if is_parked(row)]
+
+
+def can_park(state, limit):
+    """Whether the filled Current Job may be parked; the last of ``limit`` stays current."""
+    return (
+        bool(state.get("submit_slot_wait"))
+        and state["status"] == "ready_for_review"
+        and len(parked(state)) < limit - 1
+    )
+
+
+def refill_target(state):
+    """The set-aside entry the user asked to fill again, or None."""
+    return next(
+        (
+            row
+            for row in state["items"]
+            if row["status"] == "skipped"
+            and row.get("reason") == "retry_fill"
+            and row.get("pipeline_context")
+        ),
+        None,
+    )

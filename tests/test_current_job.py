@@ -144,3 +144,70 @@ def test_every_classified_case_is_named():
         assert current_job.classify_continue(job(wait_reason=wait, status="matching"), Facts()) in (
             current_job.CONTINUE_CASES
         )
+
+
+def entry(**fields):
+    return {"recommendation_id": "rec", "status": "ready_for_review", **fields}
+
+
+def test_set_aside_keeps_the_job_and_selects_the_next():
+    item = entry()
+    state = job(
+        status="ready_for_review",
+        wait_reason="score_approval",
+        computer_use={"run_id": "r"},
+        submit_slot_wait=True,
+        items=[item],
+    )
+    current_job.set_aside(state, item)
+    assert item["status"] == "skipped" and item["retained_status"] == "ready_for_review"
+    assert item["pipeline_context"]["wait_reason"] == "score_approval"
+    assert item["pipeline_context"]["computer_use"] == {"run_id": "r"}
+    assert state["status"] == "selecting_job" and state["control"] == "running"
+    assert state["current_recommendation_id"] is None and "wait_reason" not in state
+    assert "submit_slot_wait" not in state and "computer_use" not in state
+
+
+def test_return_restores_the_job_paused_and_takes_a_score_leave_as_the_users_decision():
+    item = entry(reason="low_match_score", score_analysis_id="analysis")
+    state = job(status="ready_for_review", wait_reason="score_approval", items=[item])
+    current_job.set_aside(state, item)
+    current_job.restore(state, item)
+    assert state["current_recommendation_id"] == "rec" and state["control"] == "paused"
+    assert state["status"] == "ready_for_review" and state["wait_reason"] == "score_approval"
+    assert item["status"] == "ready_for_review" and item["reason"] == "low_match_score"
+    assert item["score_decision"] == "analysis"
+
+
+def test_refill_drops_the_old_fill_and_starts_the_worker():
+    item = entry(reason="awaiting_submit")
+    state = job(
+        status="ready_for_review",
+        wait_reason="submit",
+        resume_status="filling",
+        computer_use={"run_id": "r"},
+        items=[item],
+    )
+    current_job.set_aside(state, item)
+    item["reason"] = "retry_fill"
+    assert current_job.refill_target(state) is item
+    current_job.restore(state, item, refill=True)
+    assert state["status"] == "starting_worker" and state["control"] == "running"
+    assert not {"computer_use", "resume_status", "wait_reason"} & set(state)
+    assert "reason" not in item and "score_decision" not in item
+    assert current_job.refill_target(state) is None
+
+
+def test_the_last_submit_slot_keeps_the_filled_job_current():
+    parked = [
+        entry(recommendation_id=f"p{n}", status="skipped", reason="awaiting_submit")
+        for n in range(3)
+    ]
+    state = job(status="ready_for_review", submit_slot_wait=True, items=parked)
+    assert current_job.parked(state) == parked
+    assert current_job.can_park(state, 5)
+    state["items"].append(entry(recommendation_id="p3", status="skipped", reason="awaiting_submit"))
+    assert not current_job.can_park(state, 5)
+    declined = entry(status="skipped", reason="declined_by_user")
+    assert not current_job.is_parked(declined)
+    assert not current_job.can_park(job(status="filling", submit_slot_wait=True), 5)
