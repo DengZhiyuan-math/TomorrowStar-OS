@@ -39,7 +39,8 @@ from .application_match_scoring import (
 )
 from .application_settings import score_thresholds
 from .career_portal_data import PortalDataError
-from .job_screening import job_country, screen_applications, temporary_job, written_in_german
+from .job_posting import posting_decision, read_posting
+from .job_screening import job_country, screen_applications
 from .validation.hashing import record_digest as digest
 
 PROTOCOL = "application-pipeline/v1"
@@ -2683,7 +2684,7 @@ class ApplicationPipeline:
         return self.flow.task_snapshot(item["task_id"])
 
     def _check_posting(self, state, item, application):
-        """Read a LinkedIn job once before matching (decided 2026-10-31).
+        """Read the job's posting once before matching (decided 2026-10-31).
 
         A closed posting is marked closed and an Indeed Apply one keeps its job
         board; each leaves the queue with its reason. An Easy Apply one stays. An
@@ -2691,11 +2692,6 @@ class ApplicationPipeline:
         says the job is gone.
         Returns the application to continue with, or None when the job was left.
         """
-        from .efinancialcareers_job_source import internal_apply
-        from .indeed_job_source import apply_route
-        from .job_listing_links import employer_url, posting_gone, posting_status
-        from .linkedin_job_source import current_posting, saved_posting
-
         listing = application.get("listing_url") or application["url"]
         record = next(
             (
@@ -2706,58 +2702,9 @@ class ApplicationPipeline:
             ),
             None,
         )
-        # 2026-12-09 (user decision): whether the job is still open is checked first,
-        # when its turn comes: a job queued weeks earlier closed before its fill. The
-        # page is read again in the App's Chrome; when it cannot be read, the route
-        # saved by the intake read (2026-11-20) decides.
         fields = (record or {}).get("documentary_fields") or {}
-        status, target = current_posting(listing)
-        if status is None:
-            status, target = saved_posting(fields)
-        if status is None and "linkedin_posting" not in fields:
-            status, target = posting_status(listing)
-        if status is None:
-            # An Indeed job's route was read with its page (2026-11-05).
-            status = "indeed_apply" if apply_route(record) == "indeed_apply" else None
-        if status is None and internal_apply(record):
-            status = "efinancialcareers_apply"
-        today = time.strftime("%Y-%m-%d")
-        changes, reason = {}, None
-        if status == "closed":
-            reason = "posting_closed"
-            changes = {
-                "status": "closed",
-                "next_action": f"领英显示岗位已停止招聘（{today} 自动核对）。",
-            }
-        # 2026-12-08 (user decision): an Easy Apply job stays in the queue and is
-        # filled on its LinkedIn page through Computer Use.
-        elif status == "indeed_apply":
-            reason = "indeed_apply_only"
-            changes = {
-                "next_action": "只能在 Indeed 站内申请（Indeed Apply），自动流程不能填写；"
-                "需要时请自己在 Indeed 投递。"
-            }
-        elif status == "efinancialcareers_apply":
-            reason = "efinancialcareers_apply_only"
-            changes = {
-                "next_action": "只能在 eFinancialCareers 站内申请，自动流程跳过；"
-                "需要时请自己在 eFinancialCareers 投递。"
-            }
-        elif status == "open" and listing == application["url"]:
-            final = employer_url(target)
-            if final:
-                changes = {"url": final, "listing_url": listing}
-        # 2026-11-11 (user decision): the employer's page is read before matching, not
-        # first at the fill; a removed job leaves here. The fill still checks again.
-        page = changes.get("url") or application["url"]
-        if reason is None and page != listing and posting_gone(page):
-            reason = "posting_not_found"
-        # 2026-11-20 (user decision): a JD written in German needs German the user lacks,
-        # stated or not; it leaves before matching.
-        if reason is None and written_in_german(application.get("job_description")):
-            reason = "german_jd"
-        if reason is None and temporary_job(application.get("role_title"), fields):
-            reason = "temporary_job"
+        read = read_posting(listing, application["url"], record)
+        reason, changes = posting_decision(read, application, fields, time.strftime("%Y-%m-%d"))
         if changes:
             application = self.flow.applications.update_application(
                 application["id"], changes, application["revision"]
