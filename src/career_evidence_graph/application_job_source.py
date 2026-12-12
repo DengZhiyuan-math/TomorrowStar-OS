@@ -18,6 +18,7 @@ from ipaddress import ip_address
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from uuid import uuid4
 
+from .job_posting import CLOSED_PHRASES
 from .url_safety import is_public_host
 
 MAX_REDIRECTS = 3
@@ -706,15 +707,7 @@ def _capture_page(capture, body, media_type):
     ):
         capture["acquisition_status"] = "login_required"
         return
-    if any(
-        phrase in text
-        for phrase in (
-            "this job is no longer available",
-            "this job has expired",
-            "this position has been filled",
-            "this job is closed",
-        )
-    ):
+    if any(phrase in text for phrase in CLOSED_PHRASES):
         capture["acquisition_status"] = "expired"
         return
     postings = []

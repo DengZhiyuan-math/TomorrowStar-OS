@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from . import job_listing_links
 from ._vendor import job_apply_store as helper
 from .codex_cli import CodexCLIError, run_codex_exec
+from .job_posting import CLOSED_PHRASES
 from .validation.models import CodexCLIConfig
 
 SEARCH_SCHEMA_VERSION = "employer-page-search/v1"
@@ -56,13 +57,6 @@ ATS_HOSTS = (
 )
 _BOARDS = ("linkedin.", "indeed.", "glassdoor.", "jooble.", "jobup.", "jobs.ch", "monster.")
 _SUFFIXES = {"ag", "sa", "gmbh", "inc", "ltd", "llc", "group", "corp", "corporation", "plc"}
-_CLOSED = (
-    "has expired",
-    "no longer available",
-    "no longer accepting applications",
-    "position has been filled",
-    "job is closed",
-)
 _REFERENCE = re.compile(
     r"(?:job\s*reference|reference\s*(?:no\.?|number|#|id)|req(?:uisition)?\s*(?:id|#|no\.?)"
     r"|job\s*id)\s*[#:：]?\s*([A-Z0-9][A-Z0-9_-]{3,})",
@@ -108,7 +102,9 @@ def employer_host(url: str, company: str) -> bool:
 def same_job(fields: dict, description: str, url: str, text: str) -> bool:
     """The employer page is this job: host, exact title, and reference or most of the JD."""
     page = _plain(text)
-    if not employer_host(url, fields.get("company", "")) or any(item in page for item in _CLOSED):
+    if not employer_host(url, fields.get("company", "")):
+        return False
+    if any(item in page for item in CLOSED_PHRASES):
         return False
     if _plain(fields.get("title", "")) not in page:
         return False

@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from .application_automation import recommendation_key
 from .application_job_source import fetch_job_source
 from .cua_driver import load_login_state
+from .job_posting import LINKEDIN_CLOSED
 
 LOGIN_ROOT: Path | None = None
 _USER_AGENT = (
@@ -47,7 +48,7 @@ def linkedin_posting(page: str, job_id: str) -> tuple[str | None, str | None]:
         found = re.search(r'"offsiteApplyUrl":"(https://(?:[^"\\]|\\.)+)"', fields)
         if found:
             return "open", json.loads(f'"{found.group(1)}"')
-    if "No longer accepting applications" in text:
+    if LINKEDIN_CLOSED in text:
         return "closed", None
     return None, None
 

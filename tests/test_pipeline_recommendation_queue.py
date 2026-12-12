@@ -880,13 +880,13 @@ def test_a_job_requiring_german_the_user_lacks_is_skipped_with_its_own_reason(
 
 
 def test_a_jd_written_in_german_leaves_before_matching(queue_environment, monkeypatch):
-    from career_evidence_graph import application_pipeline
+    from career_evidence_graph import job_posting
 
     # 2026-11-20 (user decision): a German JD needs German even when it states none.
     pipeline, flow, _intake, _worker, _reads, _fetches, _messages = queue_environment
     languages = [True]
     monkeypatch.setattr(
-        application_pipeline,
+        job_posting,
         "written_in_german",
         lambda _text: languages.pop(0) if languages else False,
     )
@@ -993,13 +993,13 @@ def test_an_efinancialcareers_internal_job_leaves_the_queue(queue_environment, m
 
 
 def test_a_temporary_job_leaves_before_matching(queue_environment, monkeypatch):
-    from career_evidence_graph import application_pipeline
+    from career_evidence_graph import job_posting
 
     # 2026-11-27 (user decision): contract, internship and temporary jobs are excluded.
     pipeline, flow, _intake, _worker, _reads, _fetches, _messages = queue_environment
     kinds = [True]
     monkeypatch.setattr(
-        application_pipeline,
+        job_posting,
         "temporary_job",
         lambda _title, _fields: kinds.pop(0) if kinds else False,
     )

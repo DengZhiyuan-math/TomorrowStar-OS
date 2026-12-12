@@ -20,6 +20,7 @@ from . import job_listing_links
 from .application_automation import recommendation_key
 from .application_job_source import _finish, _text
 from .cua_driver import load_login_state
+from .job_posting import LINKEDIN_CLOSED
 
 PAGE_WAIT_MS = 20_000
 
@@ -91,7 +92,7 @@ def linkedin_capture(capture: dict, page: dict) -> dict:
     """Turn what the job page showed into a receipt; an unreadable page stays one."""
     top = [str(line) for line in page.get("top") or []]
     # A removed posting shows LinkedIn's "Page not found" (2026-12-08).
-    if page.get("missing") or any("No longer accepting applications" in line for line in top):
+    if page.get("missing") or any(LINKEDIN_CLOSED in line for line in top):
         return _finish(capture | {"acquisition_status": "expired"})
     description = _text(str(page.get("description") or ""))
     description = description.removeprefix("About the job").strip()
@@ -175,7 +176,7 @@ def _read_in_browser(url: str) -> dict:
             with suppress(TimeoutError):
                 page.wait_for_function(
                     "() => document.querySelector('.show-more-less-html__markup') || "
-                    "/About the job|No longer accepting applications|Page not found/"
+                    f"/About the job|{LINKEDIN_CLOSED}|Page not found/"
                     ".test((document.querySelector('main') || document.body || {}).innerText)",
                     timeout=PAGE_WAIT_MS,
                 )
