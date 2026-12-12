@@ -63,7 +63,6 @@ def test_tex_fact_wait_and_one_continue_resume_only_the_current_job(
     assert waiting["control"] == "paused"
     assert waiting["wait_reason"] == "material_facts_required"
     assert waiting["resume_status"] == "generating_resume"
-    assert waiting["can_resume_matching"] is True
     assert flow.tasks[identifier]["status"] == (
         "analysis_ready" if conflict_stage == "resume" else "draft_ready"
     )

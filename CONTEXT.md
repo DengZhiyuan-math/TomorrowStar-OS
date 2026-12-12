@@ -179,6 +179,18 @@ It accepts new recommendations while job execution is running or waiting.
 Only one job advances at a time. A user skip preserves that job for a later return.
 _Avoid_: Finite approved batch, concurrent applications, inbox unread list
 
+**Current Job (当前岗位)**:
+The one Application Queue job that is advancing, with its progress, wait reason and
+execution context held as one record. Continue, waits and leaving are its transitions;
+the queue only chooses which job becomes current.
+_Avoid_: Active task, queue item, pipeline state
+
+**Parked Job (待提交岗位)**:
+A Current Job whose form is filled and that was moved aside to wait for the user's
+manual Submit, keeping its record so it can be retried or declined. At most five wait
+at once; parking is not a skip and not a submission.
+_Avoid_: Skipped job, submitted application, Submit wait reason
+
 **Job Recommendation (岗位推荐)**:
 A mail- or page-sourced lead to a possible job opportunity. Its presence does not establish
 that the original JD is complete, the opening is current, or the user is qualified.

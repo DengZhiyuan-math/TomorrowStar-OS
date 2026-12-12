@@ -996,7 +996,6 @@ def test_known_matching_recovery_rejects_other_stages_unknown_outputs_and_change
         chain = intake.root / "runs" / state["intake_run_id"] / "source-chain.json"
         helper.atomic_write_json(chain, {"sources": []})
     pipeline._save(state)
-    assert pipeline.snapshot()["can_resume_matching"] is False
     before = pipeline.path.read_bytes()
     calls = deepcopy(flow.calls)
     with pytest.raises(PortalDataError, match="原自动流程"):
@@ -1005,7 +1004,7 @@ def test_known_matching_recovery_rejects_other_stages_unknown_outputs_and_change
     assert flow.calls == calls and len(intake.calls) == 1
 
 
-def test_can_resume_matching_is_read_only_and_accepts_another_completed_analysis(environment):
+def test_matching_recovery_accepts_another_completed_analysis(environment):
     pipeline, flow, _, _, jobs = environment
     fail_analysis(flow, {jobs[1]["id"]})
     pipeline.start(request_id="initial")
@@ -1022,13 +1021,8 @@ def test_can_resume_matching_is_read_only_and_accepts_another_completed_analysis
         score={"coverage": 100.0, "eligibility": "not_specified", "lower": 50.0, "upper": 50.0},
     )
     pipeline._stop(state, "needs_recheck", "岗位已有其他阶段或未知结果，保留原任务。")
-    before = pipeline.path.read_bytes()
-    tasks = deepcopy(flow.tasks)
-    assert pipeline.snapshot()["can_resume_matching"] is True
-    assert pipeline.path.read_bytes() == before and flow.tasks == tasks
-    assert "can_resume_matching" not in pipeline._load()
     resumed = pipeline.start(request_id="recover")
-    assert resumed["status"] == "matching" and resumed["can_resume_matching"] is False
+    assert resumed["status"] == "matching"
 
 
 def test_unknown_qualification_continues_preparation_without_becoming_confirmed(environment):

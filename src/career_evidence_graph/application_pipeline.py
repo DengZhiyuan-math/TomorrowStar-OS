@@ -13,10 +13,12 @@ import traceback
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from . import application_current_job as current_job
 from ._vendor import job_apply_store as helper
 from .application_cover_letter import adopted_letter
 from .application_eligibility import task_eligibility
@@ -133,7 +135,7 @@ def posting_check_due(item, now=None):
 
 
 # Steps a program check may stop and one Continue re-enters.
-RESUMABLE_STEPS = frozenset({"matching", "generating_resume"})
+RESUMABLE_STEPS = current_job.RESUMABLE_STEPS
 # A job's open check counts for matching only within this many seconds (2026-12-09).
 POSTING_CHECK_FRESH = 1800
 # How often a waiting Computer Use job checks for the company's confirmation mail.
@@ -194,6 +196,46 @@ def same_company(listed, company) -> bool:
 
     name, actual = words(listed), words(company)
     return bool(name) and actual[: len(name)] == name
+
+
+class _ContinueFacts:
+    """What the Current Job module may read, each read only when first used."""
+
+    def __init__(self, pipeline, state, writing_retried):
+        self._pipeline, self._state = pipeline, state
+        self.writing_retried = writing_retried
+
+    @cached_property
+    def task(self):
+        return self._pipeline._task(self._state)
+
+    @cached_property
+    def tasks(self):
+        return {task["id"]: task for task in self._pipeline.flow.snapshot()["tasks"]}
+
+    @cached_property
+    def intake(self):
+        return self._pipeline.intake.snapshot()
+
+    @cached_property
+    def source_retained(self):
+        return self._pipeline._matching_source_retained(self._state)
+
+    @cached_property
+    def material_outcomes(self):
+        return self._pipeline.flow.material_outcomes(
+            item["task_id"] for item in self._state["items"] if item.get("task_id")
+        )
+
+    @cached_property
+    def retained_mail_request(self):
+        path = self._pipeline.intake.root / "runs" / self._state["intake_run_id"] / "request.json"
+        if any(part.is_symlink() for part in (path, path.parent, path.parent.parent)):
+            return None
+        try:
+            return helper.read_json_object(path, "retained mail capture request")
+        except (OSError, ValueError, TypeError, helper.StoreError):
+            return None
 
 
 class ApplicationPipeline:
@@ -342,15 +384,6 @@ class ApplicationPipeline:
         # every record it reads is replaced atomically.
         with self._guard:
             state = deepcopy(self._load())
-            try:
-                state["can_resume_matching"] = (
-                    self._matching_failure_for_recovery(state) is not None
-                    or self._language_wait_for_recovery(state) is not None
-                    or self._material_wait_for_recovery(state)
-                    or self._country_wait_for_recovery(state)
-                )
-            except (OSError, ValueError, TypeError, KeyError):
-                state["can_resume_matching"] = False
             try:
                 applications = (
                     {row["id"]: row for row in self.flow.applications.list_applications()}
@@ -916,7 +949,8 @@ class ApplicationPipeline:
                 ):
                     return self.snapshot()
                 require_no_other_match_refresh(self.flow, state.get("active_task_id"))
-                if self._country_wait_for_recovery(state):
+                facts = self._facts(state)
+                if current_job.country_wait(state, facts):
                     self._preparation_serial += 1
                     task = self._task(state)
                     application = self.flow.applications.get_application(task["application_id"])
@@ -947,7 +981,7 @@ class ApplicationPipeline:
                     state.update(control="running", status=resume, notification=None)
                     self._save(state)
                     return self.snapshot()
-                if self._material_wait_for_recovery(state):
+                if current_job.material_wait(state, facts):
                     self._preparation_serial += 1
                     resume = "generating_resume"
                     if state.get("wait_reason") == "material_facts_required":
@@ -976,7 +1010,7 @@ class ApplicationPipeline:
                     state.update(control="running", status=resume, notification=None)
                     self._save(state)
                     return self.snapshot()
-                waiting = self._language_wait_for_recovery(state)
+                waiting = current_job.language_wait(state, facts)
                 if waiting is not None:
                     self._preparation_serial += 1
                     waiting.update(status="pending", reason="")
@@ -1732,15 +1766,10 @@ class ApplicationPipeline:
             if target is None or not target.get("pipeline_context"):
                 raise PortalDataError("pipeline_return_unavailable", "找不到可返回的原岗位。", 409)
         elif state.get("current_recommendation_id") is None:
-            resume = state.get("resume_status") if state["status"] == "paused" else state["status"]
-            mail_wait = action == "continue" and self._mail_wait_for_recovery(state)
-            if mail_wait:
-                resume = "reading_email"
-            if action == "continue" and resume in {
-                "waiting_for_mail",
-                "selecting_job",
-                "reading_email",
-            }:
+            facts = self._facts(state)
+            resume = action == "continue" and current_job.idle_continue(state, facts)
+            if resume:
+                mail_wait = current_job.mail_wait(state, facts)
                 self._preparation_serial += 1
                 requests.append(
                     {
@@ -1798,328 +1827,14 @@ class ApplicationPipeline:
                 self._save(state)
             elif action == "continue":
                 # 2026-11-20 (Deloitte), 2026-11-22 (Allianz): an App quit leaves the
-                # Worker's stop marker. Any explicit Continue lifts it once writes are
-                # durable; otherwise the fill start refuses with checkpoint_unavailable.
+                # Worker's stop marker. Any explicit Continue lifts it once, here, before
+                # any case reads the Worker; otherwise a fill refuses with
+                # checkpoint_unavailable.
                 if hasattr(self.worker, "lift_checkpoint_stop"):
                     self.worker.lift_checkpoint_stop()
-                if state.get("wait_reason") == "resume_plan_review":
-                    self._drop_stale_execution(state)
-                    receipt["status"] = "complete"
-                    self._review_plan(state, payload)
-                    return self.snapshot()
-                if state.get("wait_reason") == "resume_wording_review":
-                    self._drop_stale_execution(state)
-                    receipt["status"] = "complete"
-                    self._review_wording(state, payload)
-                    return self.snapshot()
-                if state.get("wait_reason") in {
-                    "cover_letter_result_unknown",
-                    "material_result_unknown",
-                } and (
-                    self._retry_unknown_writing(state, payload["request_id"])
-                    and state.get("wait_reason") == "material_result_unknown"
-                    and not state.get("worker_batch_id")
-                ):
-                    state.pop("wait_reason", None)
-                    state.pop("resume_status", None)
-                    state.update(control="running", status="generating_resume", notification=None)
-                    receipt["status"] = "complete"
-                    self._save(state)
-                    return self.snapshot()
-                if state.get("wait_reason") in {
-                    "cover_letter_result_unknown",
-                    "material_consistency_required",
-                }:
-                    outcomes = self.flow.material_outcomes(
-                        item["task_id"] for item in state["items"] if item.get("task_id")
-                    )
-                    if any(
-                        row["letter"] == "needs_recheck"
-                        or row["material_consistency"] in {"conflict", "failed", "needs_recheck"}
-                        for row in outcomes.values()
-                    ):
-                        self._stop(
-                            state, "needs_recheck", "材料结果仍待核验或冲突未处理，请保留原回执。"
-                        )
-                        return self.snapshot()
-                    state.pop("wait_reason", None)
-                    resume = state.pop("cover_letter_resume_status", "generating_resume")
-                    if not state.get("worker_batch_id"):
-                        state.update(control="running", status=resume, notification=None)
-                        receipt["status"] = "complete"
-                        self._save(state)
-                        return self.snapshot()
-                if not state.get("worker_batch_id"):
-                    receipt["status"] = "complete"
-                    if state.get("wait_reason") == "score_approval":
-                        # Continue on a score approval wait approves this analysis.
-                        task = self._task(state)
-                        item = next(
-                            row for row in state["items"] if row.get("task_id") == task["id"]
-                        )
-                        item["score_decision"] = item.get("score_analysis_id")
-                        state.pop("wait_reason", None)
-                        state.pop("resume_status", None)
-                        state.update(control="running", status="matching", notification=None)
-                        self._save(state)
-                        return self.snapshot()
-                    if state.get("wait_reason") == "resume_author_input_required":
-                        # The user's own Continue starts a fresh run of automatic resends.
-                        state.pop("model_resend", None)
-                        self._continue_author(state, payload["request_id"])
-                        return self.snapshot()
-                    if state.get("wait_reason") in {
-                        "analysis_input_required",
-                        "analysis_result_unknown",
-                    }:
-                        # The user's own Continue starts a fresh run of automatic resends.
-                        state.pop("model_resend", None)
-                        self._retry_analysis(state, payload["request_id"])
-                        return self.snapshot()
-                    if state.get("wait_reason") == "precision_adjustment":
-                        task = self._task(state)
-                        item = next(
-                            row for row in state["items"] if row.get("task_id") == task["id"]
-                        )
-                        if (
-                            item.get("application_route") != "manual"
-                            or task.get("worker_ref")
-                            or task["status"]
-                            not in {"draft_ready", "resume_ready", "materials_ready"}
-                        ):
-                            raise PortalDataError(
-                                "pipeline_precision_unavailable",
-                                "当前精准调整材料尚不能继续，请保留原稿并核验当前状态。",
-                                409,
-                            )
-                        item["precision_adjustment"] = {
-                            "request_id": payload["request_id"],
-                            "task_id": task["id"],
-                            "task_revision": task["revision"],
-                            "draft_sha256": task.get("draft_sha256"),
-                            "resume_sha256": task.get("resume_sha256"),
-                            "at": time.time(),
-                        }
-                        state.pop("wait_reason", None)
-                        state.pop("resume_status", None)
-                        state.update(
-                            control="running", status="generating_resume", notification=None
-                        )
-                        self._save(state)
-                        return self.snapshot()
-                    if (
-                        self._material_wait_for_recovery(state)
-                        or self._country_wait_for_recovery(state)
-                        or self._language_wait_for_recovery(state) is not None
-                        or self._matching_failure_for_recovery(state) is not None
-                    ):
-                        self._save(state)
-                        return self.start(request_id=payload["request_id"])
-                    if not state.get("active_task_id"):
-                        intake = self.intake.snapshot()
-                        cut = next(
-                            (
-                                row
-                                for row in intake.get("recommendations", [])
-                                if row["id"] == state.get("current_recommendation_id")
-                                and row.get("acquisition_checkpoint") == "needs_recheck"
-                            ),
-                            None,
-                        )
-                        if (
-                            state["control"] == "paused"
-                            and state["status"] == "needs_recheck"
-                            and cut is not None
-                            and intake.get("status") != "running"
-                            and self.intake.store.abandon_pending_acquisition(cut["id"])
-                        ):
-                            # 2026-11-20: an App restart cut off this JD read; Continue
-                            # reads the job page again instead of waiting on it forever.
-                            state["source_receipt"] = {
-                                "recommendation_id": cut["id"],
-                                "recommendation_revision": cut["revision"],
-                                "status": "selected",
-                                "retry_request_id": payload["request_id"],
-                            }
-                        elif state["control"] == "paused" and state["status"] == "needs_input":
-                            record = next(
-                                (
-                                    row
-                                    for row in self.intake.snapshot()["recommendations"]
-                                    if row["id"] == state["current_recommendation_id"]
-                                ),
-                                None,
-                            )
-                            if (
-                                record
-                                and record.get("acquisition_checkpoint") == "failed"
-                                and (state.get("source_receipt") or {}).get("status")
-                                not in {"dispatching", "needs_recheck"}
-                            ):
-                                state["source_receipt"] = {
-                                    "recommendation_id": record["id"],
-                                    "recommendation_revision": record["revision"],
-                                    "status": "selected",
-                                    "retry_request_id": payload["request_id"],
-                                }
-                        state.update(
-                            control="running", status="acquiring_source", notification=None
-                        )
-                    elif state["status"] in {"matching", "generating_resume"}:
-                        state.update(control="running", notification=None)
-                    elif state["status"] == "needs_recheck" and (
-                        state.get("resume_status") in RESUMABLE_STEPS
-                        or not state.get("resume_status")
-                        and self._task(state).get("status") == "materials_ready"
-                    ):
-                        # 2026-11-08, Mistral: a program check stopped the materials
-                        # step; Continue re-enters it instead of restarting the flow.
-                        resume = state.pop("resume_status", None) or "generating_resume"
-                        state.update(control="running", status=resume, notification=None)
-                    else:
-                        self._save(state)
-                        return self.start(request_id=payload["request_id"])
-                    self._save(state)
-                    return self.snapshot()
-                task = self._task(state)
-                from .application_worker import material_edit_pending
-
-                # This Continue is explicit; a durable checkpoint lifts an old stop
-                # before a material update reads the Worker (2026-10-31).
-                if hasattr(self.worker, "lift_checkpoint_stop"):
-                    self.worker.lift_checkpoint_stop()
-                if state.get("material_update_id"):
-                    from .application_bound_materials import recover_pending_commit
-
-                    if recover_pending_commit(self, state, task, request_id=payload["request_id"]):
-                        task = self._task(state)
-                        receipt = next(
-                            row
-                            for row in state["current_requests"]
-                            if row["request_id"] == payload["request_id"]
-                        )
-                current = self.worker.snapshot()
-                current_job = next(
-                    row
-                    for row in current["jobs"]
-                    if row["application_id"] == task["application_id"]
-                )
-                if material_edit_pending(current_job):
-                    raise PortalDataError(
-                        "material_edit_needs_recheck", "材料编辑尚未完成，请保留原稿核验。", 409
-                    )
-                if current_job.get("handed_off") and payload.get("reclaim") is True:
-                    from .application_worker import manual_submission_unresolved
-
-                    if manual_submission_unresolved(current_job):
-                        raise PortalDataError(
-                            "submission_result_unknown",
-                            "人工提交结果仍未知，请保留原页继续观察；不会收回或重填。",
-                            409,
-                        )
-                    # The Worker's own user-confirmed recheck: a confirmed submission,
-                    # an unresolved action or a missing source still refuses it.
-                    self.flow.worker_action(
-                        task["id"],
-                        task["revision"],
-                        "recheck",
-                        {
-                            "reclaim": True,
-                            "handoff_source": payload["handoff_source"],
-                            "acknowledge": True,
-                        },
-                    )
-                    task = self._task(state)
-                    current_job = next(
-                        row
-                        for row in self.worker.snapshot()["jobs"]
-                        if row["application_id"] == task["application_id"]
-                    )
-                if state.get("wait_reason") == "precision_adjustment":
-                    item = next(row for row in state["items"] if row.get("task_id") == task["id"])
-                    current = self.worker.snapshot()
-                    job = next(
-                        row
-                        for row in current["jobs"]
-                        if row["application_id"] == task["application_id"]
-                    )
-                    precision = job.get("precision_preparation") or {}
-                    if (
-                        item.get("application_route") != "manual"
-                        or precision.get("status") != "ready"
-                        or precision.get("task_id") != task["id"]
-                        or precision.get("authorization_id") != state["authorization"]["id"]
-                        or current["control"] != "paused"
-                    ):
-                        raise PortalDataError(
-                            "pipeline_precision_unavailable", "精准材料或原页待核验。", 409
-                        )
-                    item["precision_adjustment"] = {
-                        "request_id": payload["request_id"],
-                        "task_id": task["id"],
-                        "task_revision": task["revision"],
-                        "draft_sha256": task.get("draft_sha256"),
-                        "resume_sha256": task.get("resume_sha256"),
-                        "at": time.time(),
-                    }
-                    state.pop("wait_reason", None)
-                    self._save(state)
-                if getattr(self.flow, "callbacks", {}).get("bound_material_candidate"):
-                    from .application_bound_materials import begin as begin_material_update
-
-                    if begin_material_update(self.flow, task["id"], payload["request_id"]):
-                        task = self._task(state)
-                        state.update(
-                            control="running",
-                            status="continuing_worker",
-                            notification=None,
-                            wait_reason="material_update",
-                            material_update_id=task["material_update"]["id"],
-                            material_update_continue_request_id=payload["request_id"],
-                        )
-                        receipt["status"] = "complete"
-                        self._save(state)
-                        return self.snapshot()
-                    task = self._task(state)
-                held = current_job.get("assistance") or {}
-                if (
-                    held.get("status") == "stopped"
-                    and (held.get("stop") or {}).get("reason") == "native_turn_completed"
-                    and "outcome" not in held
-                    and "superseded" not in held
-                    and current_job["status"] in {"queued", "filling"}
-                ):
-                    # A finished takeover outside a wait lost its outcome save. The
-                    # Worker's own Continue lifts the stop and re-adopts that report;
-                    # continue-current would wait for script writes that never return.
-                    state.update(
-                        control="running", status="filling", notification=None, last_heartbeat=0
-                    )
-                    self._save(state)
-                    self.flow.worker_action(
-                        task["id"], task["revision"], "resume", {"controller": state["controller"]}
-                    )
-                else:
-                    state.update(control="running", status="continuing_worker", notification=None)
-                    self._save(state)
-                    request = {
-                        "request_id": payload["request_id"],
-                        "controller": state["controller"],
-                    }
-                    try:
-                        self.flow.worker_action(
-                            task["id"], task["revision"], "continue-current", request
-                        )
-                    except PortalDataError as error:
-                        if error.code != "page_lost":
-                            raise
-                        # APP-13: the original page is gone; a new run opens a new one,
-                        # at the job's corrected link when the user changed it.
-                        task = self._rebind_job_url(state, task)
-                        self.flow.worker_action(
-                            task["id"], task["revision"], "reopen-current", request
-                        )
-                        state.update(status="filling", worker_runtime_id=None, last_heartbeat=0)
+                shown = self._continue_current(state, payload, receipt)
+                if shown is not None:
+                    return shown
             else:
                 if not state.get("worker_batch_id"):
                     raise PortalDataError(
@@ -2160,6 +1875,272 @@ class ApplicationPipeline:
         receipt["status"] = "complete"
         self._save(state)
         return self.snapshot()
+
+    def _continue_current(self, state, payload, receipt):
+        """Run the Continue case the Current Job module names.
+
+        Returns the snapshot to show, or None when the request completes normally.
+        """
+        request_id = payload["request_id"]
+        retried = state.get(
+            "wait_reason"
+        ) in current_job.UNKNOWN_WRITING_WAITS and self._retry_unknown_writing(state, request_id)
+        case = current_job.classify_continue(state, self._facts(state, writing_retried=retried))
+        if case == "plan_review":
+            self._drop_stale_execution(state)
+            receipt["status"] = "complete"
+            self._review_plan(state, payload)
+            return self.snapshot()
+        if case == "wording_review":
+            self._drop_stale_execution(state)
+            receipt["status"] = "complete"
+            self._review_wording(state, payload)
+            return self.snapshot()
+        if case == "writing_retried":
+            state.pop("wait_reason", None)
+            state.pop("resume_status", None)
+            state.update(control="running", status="generating_resume", notification=None)
+            receipt["status"] = "complete"
+            self._save(state)
+            return self.snapshot()
+        if case == "materials_unresolved":
+            self._stop(state, "needs_recheck", "材料结果仍待核验或冲突未处理，请保留原回执。")
+            return self.snapshot()
+        if case == "materials_resolved":
+            state.pop("wait_reason", None)
+            resume = state.pop("cover_letter_resume_status", "generating_resume")
+            if state.get("worker_batch_id"):
+                return self._continue_worker(state, payload, receipt)
+            state.update(control="running", status=resume, notification=None)
+            receipt["status"] = "complete"
+            self._save(state)
+            return self.snapshot()
+        if case == "worker_continue":
+            return self._continue_worker(state, payload, receipt)
+        receipt["status"] = "complete"
+        if case == "score_approval":
+            # Continue on a score approval wait approves this analysis.
+            task = self._task(state)
+            item = next(row for row in state["items"] if row.get("task_id") == task["id"])
+            item["score_decision"] = item.get("score_analysis_id")
+            state.pop("wait_reason", None)
+            state.pop("resume_status", None)
+            state.update(control="running", status="matching", notification=None)
+        elif case == "author_retry":
+            # The user's own Continue starts a fresh run of automatic resends.
+            state.pop("model_resend", None)
+            self._continue_author(state, request_id)
+            return self.snapshot()
+        elif case == "analysis_retry":
+            # The user's own Continue starts a fresh run of automatic resends.
+            state.pop("model_resend", None)
+            self._retry_analysis(state, request_id)
+            return self.snapshot()
+        elif case == "precision_draft":
+            task = self._task(state)
+            item = next(row for row in state["items"] if row.get("task_id") == task["id"])
+            if (
+                item.get("application_route") != "manual"
+                or task.get("worker_ref")
+                or task["status"] not in {"draft_ready", "resume_ready", "materials_ready"}
+            ):
+                raise PortalDataError(
+                    "pipeline_precision_unavailable",
+                    "当前精准调整材料尚不能继续，请保留原稿并核验当前状态。",
+                    409,
+                )
+            item["precision_adjustment"] = {
+                "request_id": request_id,
+                "task_id": task["id"],
+                "task_revision": task["revision"],
+                "draft_sha256": task.get("draft_sha256"),
+                "resume_sha256": task.get("resume_sha256"),
+                "at": time.time(),
+            }
+            state.pop("wait_reason", None)
+            state.pop("resume_status", None)
+            state.update(control="running", status="generating_resume", notification=None)
+        elif case == "source_reread":
+            self._reread_source(state, request_id)
+            state.update(control="running", status="acquiring_source", notification=None)
+        elif case == "running_step":
+            state.update(control="running", notification=None)
+        elif case == "resume_step":
+            # 2026-11-08, Mistral: a program check stopped the materials
+            # step; Continue re-enters it instead of restarting the flow.
+            resume = state.pop("resume_status", None) or "generating_resume"
+            state.update(control="running", status=resume, notification=None)
+        else:  # recovery_restart, restart: start() re-enters the retained wait
+            self._save(state)
+            return self.start(request_id=request_id)
+        self._save(state)
+        return self.snapshot()
+
+    def _reread_source(self, state, request_id):
+        """Select the job page again when its read was cut off or failed."""
+        intake = self.intake.snapshot()
+        record = next(
+            (
+                row
+                for row in intake.get("recommendations", [])
+                if row["id"] == state.get("current_recommendation_id")
+            ),
+            None,
+        )
+        if (
+            state["control"] == "paused"
+            and state["status"] == "needs_recheck"
+            and record is not None
+            and record.get("acquisition_checkpoint") == "needs_recheck"
+            and intake.get("status") != "running"
+            and self.intake.store.abandon_pending_acquisition(record["id"])
+        ):
+            # 2026-11-20: an App restart cut off this JD read; Continue
+            # reads the job page again instead of waiting on it forever.
+            pass
+        elif not (
+            state["control"] == "paused"
+            and state["status"] == "needs_input"
+            and record
+            and record.get("acquisition_checkpoint") == "failed"
+            and (state.get("source_receipt") or {}).get("status")
+            not in {"dispatching", "needs_recheck"}
+        ):
+            return
+        state["source_receipt"] = {
+            "recommendation_id": record["id"],
+            "recommendation_revision": record["revision"],
+            "status": "selected",
+            "retry_request_id": request_id,
+        }
+
+    def _continue_worker(self, state, payload, receipt):
+        """Continue a job whose form the Worker holds; None completes the request."""
+        task = self._task(state)
+        from .application_worker import material_edit_pending
+
+        if state.get("material_update_id"):
+            from .application_bound_materials import recover_pending_commit
+
+            if recover_pending_commit(self, state, task, request_id=payload["request_id"]):
+                task = self._task(state)
+                receipt = next(
+                    row
+                    for row in state["current_requests"]
+                    if row["request_id"] == payload["request_id"]
+                )
+        current = self.worker.snapshot()
+        worker_job = next(
+            row for row in current["jobs"] if row["application_id"] == task["application_id"]
+        )
+        if material_edit_pending(worker_job):
+            raise PortalDataError(
+                "material_edit_needs_recheck", "材料编辑尚未完成，请保留原稿核验。", 409
+            )
+        if worker_job.get("handed_off") and payload.get("reclaim") is True:
+            from .application_worker import manual_submission_unresolved
+
+            if manual_submission_unresolved(worker_job):
+                raise PortalDataError(
+                    "submission_result_unknown",
+                    "人工提交结果仍未知，请保留原页继续观察；不会收回或重填。",
+                    409,
+                )
+            # The Worker's own user-confirmed recheck: a confirmed submission,
+            # an unresolved action or a missing source still refuses it.
+            self.flow.worker_action(
+                task["id"],
+                task["revision"],
+                "recheck",
+                {
+                    "reclaim": True,
+                    "handoff_source": payload["handoff_source"],
+                    "acknowledge": True,
+                },
+            )
+            task = self._task(state)
+            worker_job = next(
+                row
+                for row in self.worker.snapshot()["jobs"]
+                if row["application_id"] == task["application_id"]
+            )
+        if state.get("wait_reason") == "precision_adjustment":
+            item = next(row for row in state["items"] if row.get("task_id") == task["id"])
+            current = self.worker.snapshot()
+            job = next(
+                row for row in current["jobs"] if row["application_id"] == task["application_id"]
+            )
+            precision = job.get("precision_preparation") or {}
+            if (
+                item.get("application_route") != "manual"
+                or precision.get("status") != "ready"
+                or precision.get("task_id") != task["id"]
+                or precision.get("authorization_id") != state["authorization"]["id"]
+                or current["control"] != "paused"
+            ):
+                raise PortalDataError(
+                    "pipeline_precision_unavailable", "精准材料或原页待核验。", 409
+                )
+            item["precision_adjustment"] = {
+                "request_id": payload["request_id"],
+                "task_id": task["id"],
+                "task_revision": task["revision"],
+                "draft_sha256": task.get("draft_sha256"),
+                "resume_sha256": task.get("resume_sha256"),
+                "at": time.time(),
+            }
+            state.pop("wait_reason", None)
+            self._save(state)
+        if getattr(self.flow, "callbacks", {}).get("bound_material_candidate"):
+            from .application_bound_materials import begin as begin_material_update
+
+            if begin_material_update(self.flow, task["id"], payload["request_id"]):
+                task = self._task(state)
+                state.update(
+                    control="running",
+                    status="continuing_worker",
+                    notification=None,
+                    wait_reason="material_update",
+                    material_update_id=task["material_update"]["id"],
+                    material_update_continue_request_id=payload["request_id"],
+                )
+                receipt["status"] = "complete"
+                self._save(state)
+                return self.snapshot()
+            task = self._task(state)
+        held = worker_job.get("assistance") or {}
+        if (
+            held.get("status") == "stopped"
+            and (held.get("stop") or {}).get("reason") == "native_turn_completed"
+            and "outcome" not in held
+            and "superseded" not in held
+            and worker_job["status"] in {"queued", "filling"}
+        ):
+            # A finished takeover outside a wait lost its outcome save. The
+            # Worker's own Continue lifts the stop and re-adopts that report;
+            # continue-current would wait for script writes that never return.
+            state.update(control="running", status="filling", notification=None, last_heartbeat=0)
+            self._save(state)
+            self.flow.worker_action(
+                task["id"], task["revision"], "resume", {"controller": state["controller"]}
+            )
+        else:
+            state.update(control="running", status="continuing_worker", notification=None)
+            self._save(state)
+            request = {
+                "request_id": payload["request_id"],
+                "controller": state["controller"],
+            }
+            try:
+                self.flow.worker_action(task["id"], task["revision"], "continue-current", request)
+            except PortalDataError as error:
+                if error.code != "page_lost":
+                    raise
+                # APP-13: the original page is gone; a new run opens a new one,
+                # at the job's corrected link when the user changed it.
+                task = self._rebind_job_url(state, task)
+                self.flow.worker_action(task["id"], task["revision"], "reopen-current", request)
+                state.update(status="filling", worker_runtime_id=None, last_heartbeat=0)
 
     def plan_allowed(self, task_id, plan):
         """A high-value job's résumé plan is written once the user confirmed it (2026-11-12)."""
@@ -2407,22 +2388,7 @@ class ApplicationPipeline:
                 "score": None,
             }
             state["items"].append(item)
-        keys = (
-            "status",
-            "active_task_id",
-            "source_receipt",
-            "transmission_authorization",
-            "worker_batch_id",
-            "worker_runtime_id",
-            "resume_status",
-            "wait_reason",
-            "cover_letter_resume_status",
-            "pending_optional_cover_letter",
-            "notification",
-            "computer_use",
-            "plan_review",
-            "wording_review",
-        )
+        keys = current_job.CURRENT_JOB_KEYS
         if state.get("computer_use"):
             # Stops a Computer Use fill that is still running for this job.
             self._pause_owned_worker(state)
@@ -2482,70 +2448,6 @@ class ApplicationPipeline:
         self._save(state)
         return self.snapshot()
 
-    def _matching_failure_for_recovery(self, state):
-        """Read-only proof for continuing the same local matching cycle."""
-        if (
-            state.get("queue_mode")
-            or state["status"] != "needs_recheck"
-            or state["control"] != "paused"
-            or state.get("active_task_id")
-            or state.get("worker_batch_id")
-            or state.get("transmission_authorization")
-            or (state.get("notification") or {}).get("message")
-            != "岗位已有其他阶段或未知结果，保留原任务。"
-        ):
-            return None
-        matching = [row for row in state["items"] if row["status"] == "matching"]
-        if len(matching) != 1 or not matching[0].get("task_id"):
-            return None
-        tasks = {task["id"]: task for task in self.flow.snapshot()["tasks"]}
-        failed = tasks.get(matching[0]["task_id"], {})
-        if not _known_analysis_failure(failed):
-            return None
-        for row in state["items"]:
-            if row.get("task_id") is None:
-                if row["status"] not in {"pending", "excluded"}:
-                    return None
-                continue
-            task = tasks.get(row["task_id"], {})
-            if (
-                task.get("application_id") != row["application_id"]
-                or any(
-                    task.get(key) is not None
-                    for key in (
-                        "worker_ref",
-                        "send_approval",
-                        "worker_preparation",
-                        "resume_id",
-                        "resume_sha256",
-                        "draft_id",
-                        "draft_sha256",
-                        "material_binding",
-                        "material_acceptance",
-                    )
-                )
-                or task.get("materials_confirmed") is True
-                or any(
-                    stage.get("status") in {"queued", "running", "needs_recheck"}
-                    for stage in task.get("stages", {}).values()
-                )
-                or any(
-                    value != {"status": "pending"}
-                    for name, value in task.get("stages", {}).items()
-                    if name != "analysis"
-                )
-                or any(
-                    artifact.get("stage") != "analysis" for artifact in task.get("artifacts", [])
-                )
-                or task.get("status") == "analysis_ready"
-                and adopted_analysis(task) is None
-                or task.get("status") not in {"analysis_ready", "failed"}
-                or task.get("status") == "failed"
-                and not _known_analysis_failure(task)
-            ):
-                return None
-        return failed if self._matching_source_retained(state) else None
-
     def _matching_source_retained(self, state):
         if state.get("queue_mode"):
             record = next(
@@ -2574,28 +2476,8 @@ class ApplicationPipeline:
             return False
         return identifiers == [row["application_id"] for row in state["items"]]
 
-    def _language_wait_for_recovery(self, state):
-        if (
-            state["status"] != "needs_input"
-            or state["control"] != "paused"
-            or state.get("resume_status") != "matching"
-            or state.get("active_task_id")
-            or state.get("worker_batch_id")
-            or state.get("transmission_authorization")
-        ):
-            return None
-        waiting = [row for row in state["items"] if row["status"] == "needs_input"]
-        if (
-            len(waiting) != 1
-            or waiting[0].get("task_id") is not None
-            or waiting[0].get("reason_code") != "language_information_required"
-            or not self._matching_source_retained(state)
-        ):
-            return None
-        return waiting[0]
-
     def _recover_known_matching_failure(self, state, request_id):
-        failed = self._matching_failure_for_recovery(state)
+        failed = current_job.matching_failure(state, self._facts(state))
         if failed is None:
             return False
         state.setdefault("matching_recoveries", []).append(
@@ -2609,75 +2491,6 @@ class ApplicationPipeline:
         state.update(control="running", status="matching", notification=None)
         self._save(state)
         return True
-
-    def _mail_wait_for_recovery(self, state):
-        marked_wait = (
-            state.get("resume_status") == "reading_email"
-            and state.get("wait_reason") == "mail_capture_incomplete"
-        )
-        legacy_wait = "resume_status" not in state and "wait_reason" not in state
-        if (
-            state["status"] != "needs_input"
-            or state["control"] != "paused"
-            or not state.get("id")
-            or not state.get("queue_mode")
-            or any(
-                row.get("status") != "admitted" or row.get("task_id") is not None
-                for row in state["items"]
-            )
-            or state.get("current_recommendation_id")
-            or state.get("active_task_id")
-            or state.get("worker_batch_id")
-            or state.get("transmission_authorization")
-            or state.get("source_receipt")
-            or not (marked_wait or legacy_wait)
-        ):
-            return False
-        intake = self.intake.snapshot()
-        if intake.get("capture_only") is not True or intake.get("operation") not in {
-            "mail",
-            "continue",
-            "mail_cleanup",
-        }:
-            return False
-        run_id = state.get("intake_run_id")
-        if not isinstance(run_id, str) or re.fullmatch(r"[a-f0-9]{32}", run_id) is None:
-            return False
-        if marked_wait:
-            return True
-        # Old bootstrap waits have no markers. Their retained request identifies
-        # capture-only mail without relying on a notification or a later run ID.
-        path = self.intake.root / "runs" / run_id / "request.json"
-        if any(part.is_symlink() for part in (path, path.parent, path.parent.parent)):
-            return False
-        try:
-            request = helper.read_json_object(path, "retained mail capture request")
-        except (OSError, ValueError, TypeError, helper.StoreError):
-            return False
-        return (
-            request.get("run_id") == run_id
-            and request.get("capture_only") is True
-            and request.get("operation") in {"mail", "continue", "mail_cleanup"}
-        )
-
-    def _country_wait_for_recovery(self, state):
-        marked_wait = (
-            state.get("resume_status") == "generating_resume"
-            and state.get("wait_reason") == "application_country_required"
-        )
-        # Older completed-material waits predate both recovery markers.
-        legacy_wait = "resume_status" not in state and "wait_reason" not in state
-        if (
-            state["status"] != "needs_input"
-            or state["control"] != "paused"
-            or not (marked_wait or legacy_wait)
-            or not state.get("active_task_id")
-            or state.get("worker_batch_id")
-            or state.get("transmission_authorization")
-        ):
-            return False
-        task = self._task(state)
-        return task["status"] in {"resume_ready", "materials_ready"} and not task.get("worker_ref")
 
     def _retry_unknown_writing(self, state, request_id):
         """Re-run résumé or letter writing calls with unknown results (approved 2026-10-31).
@@ -2734,29 +2547,6 @@ class ApplicationPipeline:
                 )
                 break
         return retried
-
-    def _material_wait_for_recovery(self, state):
-        if (
-            state["status"] != "needs_input"
-            or state["control"] != "paused"
-            or state.get("resume_status") != "generating_resume"
-            or state.get("wait_reason") not in {"material_base_required", "material_facts_required"}
-            or not state.get("active_task_id")
-            or state.get("worker_batch_id")
-            or state.get("transmission_authorization")
-        ):
-            return False
-        task = self._task(state)
-        if state.get("wait_reason") == "material_facts_required":
-            return (
-                task["status"] in {"draft_ready", "analysis_ready", "stale", "draft"}
-                and not task.get("worker_ref")
-                and not any(
-                    row.get("status") in {"queued", "running", "needs_recheck"}
-                    for row in task["stages"].values()
-                )
-            )
-        return task["status"] == "analysis_ready" and not task.get("worker_ref")
 
     def _can_restart(self, state):
         if any(
@@ -2921,6 +2711,9 @@ class ApplicationPipeline:
 
     def _task(self, state):
         return self.flow.task_snapshot(state["active_task_id"])
+
+    def _facts(self, state, *, writing_retried=False):
+        return _ContinueFacts(self, state, writing_retried)
 
     def _task_by_id(self, item):
         return self.flow.task_snapshot(item["task_id"])

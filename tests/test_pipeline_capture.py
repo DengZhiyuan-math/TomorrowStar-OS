@@ -72,7 +72,6 @@ def test_capture_during_language_wait_preserves_current_job_and_deduplicates_can
         assert [row["id"] for row in shown["pending_recommendations"]] == [
             captured["recommendations"][0]["id"]
         ]
-        assert shown["can_resume_matching"] is True
         pipeline.capture_mail(request_id="capture-during-wait")
         assert reads == [None]
 
