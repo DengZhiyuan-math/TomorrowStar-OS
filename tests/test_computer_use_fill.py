@@ -63,7 +63,12 @@ def test_a_fill_runs_codex_with_the_users_own_configuration(tmp_path, monkeypatc
     # 2026-11-09: text typed into the macOS open panel arrived as "aaaa"; files go
     # through upload(), which sets the Go to field's value instead.
     assert 'typed text arrives there as "aaaa"' in prompt
-    assert "async function upload(control, path)" in prompt and "PathTextField" in prompt
+    run_dir = tmp_path / report["run"].split("/")[-1]
+    setup = (run_dir / "setup.mjs").read_text()
+    assert "async function upload(control, path)" in setup and "PathTextField" in setup
+    # 2026-12-12: the first call imports the helpers instead of retyping them.
+    assert (run_dir / "setup.mjs").as_uri() in prompt and "async function" not in prompt
+    assert 'as the letter "a"' in prompt
     assert "human pace" not in prompt
     disabled = {process.argv[i + 1] for i, arg in enumerate(process.argv) if arg == "--disable"}
     assert disabled == {"shell_tool", "unified_exec"}
@@ -305,15 +310,18 @@ const sky = {
 def test_the_helpers_pick_new_options_and_attach_through_the_chooser(tmp_path):
     from career_evidence_graph.application_computer_use import HELPERS
 
-    body = HELPERS.replace("var { sky } = await import('@oai/sky');", FAKE_SKY)
-    body = body.replace(
-        "var pause = (ms) => new Promise((done) => setTimeout(done, ms));",
-        "var pause = async () => {};",
+    # The run writes HELPERS to setup.mjs; the agent's first call imports it.
+    (tmp_path / "setup.mjs").write_text(
+        HELPERS.replace(
+            "const pause = (ms) => new Promise((done) => setTimeout(done, ms));",
+            "const pause = async () => {};",
+        )
     )
     script = tmp_path / "helpers.mjs"
     script.write_text(
-        "const out = []; const nodeRepl = { homeDir: '/Users/u', write: (v) => out.push(v) };\n"
-        + body
+        FAKE_SKY
+        + "\nconst out = []; const nodeRepl = { homeDir: '/Users/u', write: (v) => out.push(v) };\n"
+        + "out.push(await (await import('./setup.mjs')).default(sky, nodeRepl));"
         + "\nout.push(await pick(10, 'English'));"
         + "\nout.push('TREE ' + tree.get(10) + ' | ' + tree.has(80));"
         + "\nout.push(await upload(11, '~/Apply/CV.pdf'));"
