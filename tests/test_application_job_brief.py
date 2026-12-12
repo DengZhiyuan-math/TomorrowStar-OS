@@ -11,6 +11,7 @@ from career_evidence_graph.application_job_brief import (
     brief_requirements,
     calculate_framework_score,
     create_job_brief,
+    find_saved_job_brief,
     route_for_score,
     validate_job_brief,
 )
@@ -956,3 +957,43 @@ def test_a_quote_with_another_preposition_names_its_jd_line():
     assert _literal_jd_quote(quote, jd) == "Experience in MySQL or PostgreSQL - Mandatory"
     with pytest.raises(PortalDataError):
         _literal_jd_quote("Experience with Oracle or PostgreSQL - Mandatory", jd)
+
+
+def test_left_out_stated_experience_length_becomes_its_own_group(tmp_path, application, output):
+    # 2026-12-12 (HKEX AVP IT Risk): the interpretation kept 3 duty groups and left out
+    # "At least 6 to 8 years of relevant experience", so no shortfall could be flagged.
+    line = "At least 6 to 8 years of relevant experience in technology risk management."
+    application["job_description"] += (
+        "\n" + line + "\nWe have 150 years of experience."
+        "\nA PhD with up to 3 years of professional experience."
+    )
+    value = brief(tmp_path, application, output)
+    added = [group for group in value["groups"] if group["jd_quote"] == line]
+    assert len(added) == 1 and added[0]["importance"] == "required"
+    assert [row["text"] for row in added[0]["requirements"]] == [line]
+    assert not added[0]["hard_condition"]
+    assert len(value["groups"]) == 3
+
+
+def test_quoted_experience_length_is_not_added_again(tmp_path, application, output):
+    line = "Minimum 5+ years of professional experience."
+    application["job_description"] += " " + line
+    output["groups"][0]["requirements"].append(
+        {"text": "Five years of experience", "jd_quote": "5+ years of professional experience"}
+    )
+    value = brief(tmp_path, application, output)
+    assert len(value["groups"]) == 2
+
+
+def test_redo_asks_again_when_saved_brief_left_out_experience_length(
+    tmp_path, application, output, monkeypatch
+):
+    from career_evidence_graph import application_job_brief as module
+
+    application["job_description"] += "\nAt least 6 years of relevant experience."
+    monkeypatch.setattr(module, "_with_stated_experience", lambda value, _jd: value)
+    create_job_brief(
+        application, tmp_path / "a" / "x" / "job-brief", runner=runner_for(output), environment={}
+    )
+    assert find_saved_job_brief(application, tmp_path / "a", same_rules=True) is None
+    assert find_saved_job_brief(application, tmp_path / "a") is not None

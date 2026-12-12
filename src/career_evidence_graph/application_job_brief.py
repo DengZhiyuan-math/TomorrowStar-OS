@@ -218,6 +218,85 @@ def _literal_group_quote(quote, jd):
         return "\n".join(_literal_jd_quote(part, jd) for part in quote.split("\n") if part.strip())
 
 
+# A stated minimum length of experience, e.g. "at least 6 to 8 years of relevant
+# experience", "5+ years' experience", "mindestens 3 Jahre Berufserfahrung".
+_EXPERIENCE_LENGTH = re.compile(
+    r"\b(\d{1,2})\s*(?:\+|(?:-|–|to|bis)\s*\d{1,2}\s*\+?)?\s*(?:years?|yrs?|jahre?n?)\b"
+    r"[^.;\n]{0,80}?(?:experience|erfahrung)",
+    re.IGNORECASE,
+)
+# "up to 3 years", "no more than 3 years" state a maximum, not a minimum.
+_EXPERIENCE_MAXIMUM = re.compile(
+    r"(?:up to|no more than|not more than|at most|max(?:imum|\.)?|less than|fewer than|"
+    r"bis zu|höchstens|maximal)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _uncovered_experience_lengths(groups, jd):
+    """JD sentences stating a minimum experience length that no requirement quotes.
+
+    2026-12-12 (HKEX AVP IT Risk): an interpretation left out "At least 6 to 8 years of
+    relevant experience", so the experience-shortfall rule never ran and the job scored
+    31 instead of being skipped.
+    """
+    quoted = []
+    for group in groups:
+        for item in group["requirements"]:
+            start = jd.find(item["jd_quote"])
+            while start != -1:
+                quoted.append((start, start + len(item["jd_quote"])))
+                start = jd.find(item["jd_quote"], start + 1)
+    sentences = []
+    for match in _EXPERIENCE_LENGTH.finditer(jd):
+        if (
+            int(match.group(1)) > 20
+            or _EXPERIENCE_MAXIMUM.search(jd[max(0, match.start() - 20) : match.start()])
+            or any(start < match.end() and match.start() < end for start, end in quoted)
+        ):
+            continue
+        begin = (
+            max(
+                jd.rfind("\n", 0, match.start()),
+                *(jd.rfind(mark, 0, match.start()) + 1 for mark in (". ", "; ")),
+            )
+            + 1
+        )
+        stop = min(
+            (
+                index
+                for index in (jd.find("\n", match.end()), jd.find(". ", match.end()))
+                if index != -1
+            ),
+            default=len(jd),
+        )
+        sentence = jd[begin:stop].strip()
+        sentence += "." if jd[stop : stop + 1] == "." else ""
+        if sentence and sentence not in sentences:
+            sentences.append(sentence)
+    return sentences
+
+
+def _with_stated_experience(output, jd):
+    """Each left-out experience-length sentence becomes its own required group."""
+    weights = sorted(group["weight"] for group in output["groups"])
+    for sentence in _uncovered_experience_lengths(output["groups"], jd):
+        output["groups"].append(
+            {
+                "label": "Stated experience length",
+                "jd_quote": sentence,
+                "operator": "all",
+                "alternatives": None,
+                "importance": "required",
+                "hard_condition": False,
+                "weight": weights[len(weights) // 2],
+                "weight_reason": "The JD states this minimum length of experience.",
+                "requirements": [{"text": sentence, "jd_quote": sentence}],
+            }
+        )
+    return output
+
+
 def _canonical_groups(output, jd):
     """Collapse exact normalized duplicates; semantic merging belongs to interpretation."""
     groups = {}
@@ -469,7 +548,14 @@ def find_saved_job_brief(application, analysis_root, *, same_rules=False):
             ):
                 if same_rules and _asked_with(path.parent) != rules:
                     continue
-                return validate_job_brief(brief, application), path
+                saved = validate_job_brief(brief, application)
+                if same_rules and _uncovered_experience_lengths(
+                    saved["groups"], job["job_description"]
+                ):
+                    # 2026-12-12: a redo asks again rather than keep an interpretation
+                    # that left out the JD's stated experience length.
+                    continue
+                return saved, path
             attempt_path = path.parent / "attempt.json"
             if attempt_path.exists() or attempt_path.is_symlink():
                 attempt = json.loads(_read_bounded_document(attempt_path).raw)
@@ -616,7 +702,9 @@ def create_job_brief(
             group["jd_quote"] = _literal_group_quote(group["jd_quote"], job["job_description"])
             for item in group["requirements"]:
                 item["jd_quote"] = _literal_jd_quote(item["jd_quote"], job["job_description"])
-        groups = _canonical_groups(output, job["job_description"])
+        groups = _canonical_groups(
+            _with_stated_experience(output, job["job_description"]), job["job_description"]
+        )
         brief = {
             "schema_version": PROTOCOL,
             "job": job,
