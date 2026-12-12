@@ -72,6 +72,8 @@ def test_a_fill_runs_codex_with_the_users_own_configuration(tmp_path, monkeypatc
     assert "human pace" not in prompt
     disabled = {process.argv[i + 1] for i, arg in enumerate(process.argv) if arg == "--disable"}
     assert disabled == {"shell_tool", "unified_exec"}
+    configs = {process.argv[i + 1] for i, arg in enumerate(process.argv) if arg == "--config"}
+    assert {'approval_policy="never"', 'approvals_reviewer="user"'} <= configs
     assert json.loads((tmp_path / report["run"].split("/")[-1] / "report-schema.json").read_text())
     assert REPORT_SCHEMA["required"] == ["status", "summary", "filled", "unanswered"]
 

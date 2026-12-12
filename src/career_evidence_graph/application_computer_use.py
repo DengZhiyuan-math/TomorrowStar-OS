@@ -469,6 +469,13 @@ def run_fill(
         "shell_tool",
         "--disable",
         "unified_exec",
+        # 2026-12-12 (user decision): fills skip Codex auto-review. It added 2-4 s to
+        # every page action and stopped ABB on its age and work-permit answers;
+        # approval_policy alone still ran it.
+        "--config",
+        'approval_policy="never"',
+        "--config",
+        'approvals_reviewer="user"',
         *(["--config", f'model_reasoning_effort="{reasoning_effort}"'] if reasoning_effort else []),
         PROMPT.format(
             setup_url=setup_path.as_uri(), context=json.dumps(context, ensure_ascii=False)
