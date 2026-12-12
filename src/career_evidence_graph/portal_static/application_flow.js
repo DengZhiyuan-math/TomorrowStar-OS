@@ -426,12 +426,11 @@
     }
     // One row per job: title, a status badge with its reason, and the row's action.
     // The current job comes first, then the rest newest first.
-    // A closed posting is not listed (2026-11-05); older ones stay recorded only.
-    const items = (pipeline?.items || []).filter(item => item.reason !== "posting_closed").map((item, index) => ({ item, index, current: item.status !== "skipped" && item.status !== "analysis_failed" && item.recommendation_id === pipeline.current_recommendation_id }));
+    // The server groups each entry (item.view); a closed posting is not listed.
+    const items = (pipeline?.items || []).filter(item => item.view?.group !== "hidden").map((item, index) => ({ item, index, current: item.view?.group === "current" }));
     items.sort((a, b) => (b.current - a.current) || (b.index - a.index));
     // 2026-11-08: jobs stopped by a fault or a site limit go to their own folder;
     // the rest are grouped by target company, then by match band, each with its colour.
-    const needsHandling = item => item.status === "analysis_failed" || item.status === "skipped" && !["low_match_score", "experience_shortfall", "german_required", "nationality_required", "german_jd", "temporary_job", "mail_intake_off", "flow_eligibility_required", "account_low_match", "awaiting_submit", "declined_by_user", "retry_fill"].includes(item.reason) && item.pipeline_context?.wait_reason !== "score_approval";
     const groups = [["submit", "已填好 · 等你检查并提交"], ["target", "目标公司"], ["high", "高匹配 · 75 分以上"], ["good", "较高匹配 · 55–74"], ["fair", "中等匹配 · 40–54"], ["low", "较低匹配 · 40 以下"], ["unscored", "尚无匹配分"], ["mismatch", "硬性条件不满足"]].map(([key, label]) => ({ key, label, rows: [] }));
     const handling = [];
     let currentRow = null;
@@ -443,11 +442,8 @@
         automation.append(node("h3", "flow-card-duplicate", "当前岗位"), focus);
         focus.classList.add("flow-card-duplicate");
       }
-      else if (needsHandling(item)) handling.push(pipelineRow(item, false));
-      else {
-        const key = item.status === "skipped" && item.reason === "awaiting_submit" ? "submit" : item.target_company ? "target" : item.reason === "flow_eligibility_required" ? "mismatch" : scoreBand(item.score) || "unscored";
-        groups.find(group => group.key === key).rows.push(pipelineRow(item, false));
-      }
+      else if (item.view?.group === "handling") handling.push(pipelineRow(item, false));
+      else (groups.find(group => group.key === item.view?.group) || groups.find(group => group.key === "unscored")).rows.push(pipelineRow(item, false));
     }
     const listing = today || automation;
     if (items.length) listing.append(node("h2", "", `今日投递（${items.length}）`));
@@ -471,40 +467,35 @@
     automation.classList.toggle("only-card-duplicates", [...automation.children].slice(1).every(child => child.matches(".flow-card-duplicate, .flow-card-details, #flow-pipeline-actions")));
   }
 
-  function scoreBand(score) {
-    if (typeof score?.upper !== "number") return null;
-    // 55 and 75 are the routing lines of APP-06 (score_tier); 40 splits the autonomous band.
-    const upper = Math.round(score.upper); // the number the row shows
-    return upper >= 75 ? "high" : upper >= 55 ? "good" : upper >= 40 ? "fair" : "low";
-  }
   function pipelineRow(item, current, follow = true) {
     const score = item.score;
-    const [badge, tone, reason] = current ? ["当前岗位", "reviewed", ""]
-      : item.status === "analysis_failed" ? ["分析未通过", "rejected", "分析结果未通过校验，已保留记录"]
-      : item.reason === "flow_eligibility_required" ? ["岗位不匹配", "rejected", item.mismatch?.length ? `不满足：${item.mismatch.join("；")}` : "JD 的硬性条件与信息库不符"]
-      : item.status === "completed" && item.submitted_by === "user" ? ["已提交", "applied", ""]
-      : ["admitted", "pending"].includes(item.status) ? ["排队中", "candidate", ""]
-      : item.status !== "skipped" ? ["已处理", "applied", ""]
-      : item.reason === "posting_closed" ? ["已停招", "withdrawn", "领英显示岗位已停止招聘"]
-      : item.reason === "easy_apply_only" ? ["仅领英站内申请", "withdrawn", "只能用领英 Easy Apply，需要时请自己投递"]
-      : item.reason === "indeed_apply_only" ? ["仅 Indeed 站内申请", "withdrawn", "只能用 Indeed Apply，需要时请自己投递"]
-      : item.reason === "efinancialcareers_apply_only" ? ["仅 eFinancialCareers 站内申请", "withdrawn", "只能在 eFinancialCareers 站内申请，需要时请自己投递"]
-      : item.reason === "posting_not_found" ? ["岗位已找不到", "withdrawn", "原链接已失效或岗位已下架，已自动跳过"]
-      : item.reason === "source_unavailable" ? ["未取得 JD", "candidate", `${sourceErrors[item.source_error_code] || "岗位页面没能读取"}，已自动跳过`]
-      : item.reason === "low_match_score" ? ["匹配过低", "withdrawn", "匹配分低于自动跳过线，已自动跳过"]
-      : item.reason === "mail_intake_off" ? ["邮件推荐已停用", "withdrawn", "已停用邮件推荐，此岗位移出队列；需要时可返回"]
-      : item.reason === "german_jd" ? ["德文 JD", "withdrawn", "JD 用德文撰写，工作语言应为德语，匹配前已自动跳过"]
-      : item.reason === "temporary_job" ? ["临时岗位", "withdrawn", "合同工、实习或其他临时岗位，匹配前已自动跳过"]
-      : item.reason === "nationality_required" ? ["国籍不符", "withdrawn", item.mismatch?.length ? `不满足：${item.mismatch.join("；")}，已自动跳过` : "JD 要求的国籍与你记录的国籍不符，已自动跳过"]
-      : item.reason === "german_required" ? ["需要德语", "withdrawn", "JD 把德语列为必需要求，高于你已记录的德语水平，已自动跳过"]
-      : item.reason === "experience_shortfall" ? ["经验年限不足", "withdrawn", `JD 要求的工作年限明显高于你的经历，不算年限的匹配分${item.experience_reach == null ? "" : ` ${Math.round(item.experience_reach)}`} 不到 80，已自动跳过`]
-      : item.reason === "account_low_match" ? ["需要账号·匹配不高", "withdrawn", "申请需要登录或注册，且匹配分低于 55，已自动跳过"]
-      : item.reason === "awaiting_submit" ? ["等你提交", "reviewed", "已在 Chrome 填好，标签页保留；检查并提交后点“已提交”"]
-      : item.reason === "declined_by_user" ? ["不投了", "withdrawn", "你选择不投这个已填好的岗位；需要时可返回"]
-      : item.reason === "retry_fill" ? ["等待重填", "candidate", "当前岗位处理完后会重新填写"]
-      : item.reason === "account_required" ? ["需要账号", "candidate", "申请需要登录或注册；已搁置，页面留在 Chrome，可自行注册后投递"]
+    const kind = current ? "current" : item.view?.kind;
+    const [badge, tone, reason] = kind === "current" ? ["当前岗位", "reviewed", ""]
+      : kind === "analysis_failed" ? ["分析未通过", "rejected", "分析结果未通过校验，已保留记录"]
+      : kind === "flow_eligibility_required" ? ["岗位不匹配", "rejected", item.mismatch?.length ? `不满足：${item.mismatch.join("；")}` : "JD 的硬性条件与信息库不符"]
+      : kind === "submitted" ? ["已提交", "applied", ""]
+      : kind === "queued" ? ["排队中", "candidate", ""]
+      : kind === "processed" ? ["已处理", "applied", ""]
+      : kind === "posting_closed" ? ["已停招", "withdrawn", "领英显示岗位已停止招聘"]
+      : kind === "easy_apply_only" ? ["仅领英站内申请", "withdrawn", "只能用领英 Easy Apply，需要时请自己投递"]
+      : kind === "indeed_apply_only" ? ["仅 Indeed 站内申请", "withdrawn", "只能用 Indeed Apply，需要时请自己投递"]
+      : kind === "efinancialcareers_apply_only" ? ["仅 eFinancialCareers 站内申请", "withdrawn", "只能在 eFinancialCareers 站内申请，需要时请自己投递"]
+      : kind === "posting_not_found" ? ["岗位已找不到", "withdrawn", "原链接已失效或岗位已下架，已自动跳过"]
+      : kind === "source_unavailable" ? ["未取得 JD", "candidate", `${sourceErrors[item.source_error_code] || "岗位页面没能读取"}，已自动跳过`]
+      : kind === "low_match_score" ? ["匹配过低", "withdrawn", "匹配分低于自动跳过线，已自动跳过"]
+      : kind === "mail_intake_off" ? ["邮件推荐已停用", "withdrawn", "已停用邮件推荐，此岗位移出队列；需要时可返回"]
+      : kind === "german_jd" ? ["德文 JD", "withdrawn", "JD 用德文撰写，工作语言应为德语，匹配前已自动跳过"]
+      : kind === "temporary_job" ? ["临时岗位", "withdrawn", "合同工、实习或其他临时岗位，匹配前已自动跳过"]
+      : kind === "nationality_required" ? ["国籍不符", "withdrawn", item.mismatch?.length ? `不满足：${item.mismatch.join("；")}，已自动跳过` : "JD 要求的国籍与你记录的国籍不符，已自动跳过"]
+      : kind === "german_required" ? ["需要德语", "withdrawn", "JD 把德语列为必需要求，高于你已记录的德语水平，已自动跳过"]
+      : kind === "experience_shortfall" ? ["经验年限不足", "withdrawn", `JD 要求的工作年限明显高于你的经历，不算年限的匹配分${item.experience_reach == null ? "" : ` ${Math.round(item.experience_reach)}`} 不到 80，已自动跳过`]
+      : kind === "account_low_match" ? ["需要账号·匹配不高", "withdrawn", "申请需要登录或注册，且匹配分低于 55，已自动跳过"]
+      : kind === "awaiting_submit" ? ["等你提交", "reviewed", "已在 Chrome 填好，标签页保留；检查并提交后点“已提交”"]
+      : kind === "declined_by_user" ? ["不投了", "withdrawn", "你选择不投这个已填好的岗位；需要时可返回"]
+      : kind === "retry_fill" ? ["等待重填", "candidate", "当前岗位处理完后会重新填写"]
+      : kind === "account_required" ? ["需要账号", "candidate", "申请需要登录或注册；已搁置，页面留在 Chrome，可自行注册后投递"]
       : ["已跳过", "candidate", item.pipeline_context?.notification?.message ? `跳过时：${item.pipeline_context.notification.message}` : ""];
-    const band = item.reason === "flow_eligibility_required" ? null : scoreBand(score);
+    const band = item.view?.band;
     const row = node("li", `flow-pipeline-item${current ? " is-current" : ""}${band ? ` tier-${band}` : ""}${item.target_company ? " is-target" : ""}`);
     const main = node("div", "flow-pipeline-item-main");
     const title = node("p", "flow-pipeline-item-title");
@@ -2465,7 +2456,7 @@
     document.getElementById("flow-submit-panel")?.remove();
     if (!card) return;
     const keyOf = item => item.application_id || item.recommendation_id;
-    const waiting = (pipeline?.items || []).filter(item => item.status === "skipped" && item.reason === "awaiting_submit");
+    const waiting = (pipeline?.items || []).filter(item => item.view?.group === "submit");
     if (submitTab && !waiting.some(item => keyOf(item) === submitTab)) submitTab = null;
     card.classList.toggle("showing-submit", Boolean(submitTab));
     if (!waiting.length) return;

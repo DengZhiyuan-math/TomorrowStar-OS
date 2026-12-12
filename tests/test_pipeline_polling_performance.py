@@ -92,7 +92,8 @@ def test_snapshot_reads_labels_once_and_keeps_missing_application(environment, m
     result = pipeline.snapshot()
 
     assert reads == ["list"]
-    assert result["items"] == [
+    # Each entry also carries its list view (the portal's grouping).
+    assert [{k: v for k, v in item.items() if k != "view"} for item in result["items"]] == [
         {**item, "company": job["company"], "role_title": job["role_title"]}
         for item, job in zip(state["items"], jobs, strict=False)
     ] + [state["items"][-1]]

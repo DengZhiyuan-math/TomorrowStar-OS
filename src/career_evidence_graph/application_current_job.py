@@ -390,3 +390,81 @@ def refill_target(state):
         ),
         None,
     )
+
+
+# Leaving reasons the program decided on purpose; any other skipped entry stopped on
+# a fault or a site limit and needs the user's handling (portal rule of 2026-11-08).
+_DECIDED_LEAVES = frozenset(
+    {
+        "low_match_score",
+        "experience_shortfall",
+        "german_required",
+        "nationality_required",
+        "german_jd",
+        "temporary_job",
+        "mail_intake_off",
+        "flow_eligibility_required",
+        "account_low_match",
+        "awaiting_submit",
+        "declined_by_user",
+        "retry_fill",
+    }
+)
+
+
+def _band(item):
+    """The match band; 55 and 75 are APP-06's routing lines, 40 splits the rest."""
+    upper = (item.get("score") or {}).get("upper")
+    if isinstance(upper, bool) or not isinstance(upper, int | float):
+        return None
+    # Python rounds halves to even; the page shows Math.round, which rounds them up.
+    shown = int(upper + 0.5)
+    return "high" if shown >= 75 else "good" if shown >= 55 else "fair" if shown >= 40 else "low"
+
+
+def entry_view(state, item):
+    """How the portal lists one queue entry: its ``kind``, ``group`` and ``band``.
+
+    ``kind`` names the entry's state for its badge. ``group`` is ``hidden`` (a
+    closed posting is not listed, 2026-11-05), ``current``, ``handling``,
+    ``submit``, ``target``, ``mismatch``, a match band, or ``unscored``.
+    """
+    status, reason = item.get("status"), item.get("reason")
+    current = status not in {"skipped", "analysis_failed"} and item.get(
+        "recommendation_id"
+    ) == state.get("current_recommendation_id")
+    mismatch = reason == "flow_eligibility_required"
+    if current:
+        kind = "current"
+    elif status == "analysis_failed":
+        kind = "analysis_failed"
+    elif mismatch:
+        kind = "flow_eligibility_required"
+    elif status == "completed" and item.get("submitted_by") == "user":
+        kind = "submitted"
+    elif status in {"admitted", "pending"}:
+        kind = "queued"
+    elif status != "skipped":
+        kind = "processed"
+    else:
+        kind = reason or "skipped"
+    band = None if mismatch else _band(item)
+    if reason == "posting_closed":
+        group = "hidden"
+    elif current:
+        group = "current"
+    elif status == "analysis_failed" or (
+        status == "skipped"
+        and reason not in _DECIDED_LEAVES
+        and (item.get("pipeline_context") or {}).get("wait_reason") != "score_approval"
+    ):
+        group = "handling"
+    elif is_parked(item):
+        group = "submit"
+    elif item.get("target_company"):
+        group = "target"
+    elif mismatch:
+        group = "mismatch"
+    else:
+        group = band or "unscored"
+    return {"kind": kind, "group": group, "band": band}

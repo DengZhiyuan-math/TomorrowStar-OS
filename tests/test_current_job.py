@@ -211,3 +211,60 @@ def test_the_last_submit_slot_keeps_the_filled_job_current():
     declined = entry(status="skipped", reason="declined_by_user")
     assert not current_job.is_parked(declined)
     assert not current_job.can_park(job(status="filling", submit_slot_wait=True), 5)
+
+
+def view(item, current="rec"):
+    return current_job.entry_view({"current_recommendation_id": current}, item)
+
+
+@pytest.mark.parametrize(
+    ("fields", "kind", "group"),
+    [
+        ({"status": "matching"}, "current", "current"),
+        ({"status": "skipped", "reason": "posting_closed"}, "posting_closed", "hidden"),
+        ({"status": "analysis_failed"}, "analysis_failed", "handling"),
+        ({"status": "skipped", "reason": "source_unavailable"}, "source_unavailable", "handling"),
+        ({"status": "skipped", "reason": None}, "skipped", "handling"),
+        ({"status": "skipped", "reason": "awaiting_submit"}, "awaiting_submit", "submit"),
+        ({"status": "skipped", "reason": "low_match_score"}, "low_match_score", "unscored"),
+        (
+            {"status": "skipped", "reason": "flow_eligibility_required", "score": {"upper": 90}},
+            "flow_eligibility_required",
+            "mismatch",
+        ),
+        ({"status": "completed", "submitted_by": "user"}, "submitted", "unscored"),
+        ({"status": "admitted"}, "queued", "unscored"),
+        ({"status": "completed"}, "processed", "unscored"),
+    ],
+)
+def test_each_entry_gets_one_kind_and_group(fields, kind, group):
+    current = "rec" if kind == "current" else "other"
+    shown = view({"recommendation_id": "rec", **fields}, current)
+    assert (shown["kind"], shown["group"]) == (kind, group)
+
+
+def test_a_skip_waiting_for_score_approval_is_not_a_fault():
+    item = {
+        "recommendation_id": "rec",
+        "status": "skipped",
+        "reason": "source_unavailable",
+        "pipeline_context": {"wait_reason": "score_approval"},
+        "score": {"upper": 60},
+    }
+    assert view(item, "other")["group"] == "good"
+
+
+def test_target_company_and_score_bands_follow_the_shown_number():
+    target = {"recommendation_id": "r", "status": "completed", "target_company": True}
+    assert view(target, "other")["group"] == "target"
+    for upper, band in [
+        (74.5, "high"),
+        (74.4, "good"),
+        (54.5, "good"),
+        (39.5, "fair"),
+        (10, "low"),
+    ]:
+        shown = view(
+            {"recommendation_id": "r", "status": "completed", "score": {"upper": upper}}, "o"
+        )
+        assert shown["group"] == shown["band"] == band

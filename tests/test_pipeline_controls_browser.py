@@ -9,7 +9,14 @@ from test_job_explanation_browser import reveal_control
 from test_portal_workflow_browser import browser_page as browser_page
 from test_worker_backend_recovery import backend as backend
 
+from career_evidence_graph.application_current_job import entry_view
+
 pytestmark = pytest.mark.worker_browser
+
+
+def served(state):
+    """The snapshot as the server sends it: each entry carries its list view."""
+    return state | {"items": [item | {"view": entry_view(state, item)} for item in state["items"]]}
 
 
 def pipeline_state(**updates):
@@ -136,7 +143,7 @@ def test_history_view_can_rejoin_and_keep_following_current_job(portal, browser_
         "request", lambda request: writes.append(request.url) if request.method == "POST" else None
     )
     page.route("**/api/state", lambda route: route.fulfill(json=state))
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
     page.route("**/api/flow/*", read)
     page.goto(portal.origin + "/#flow")
     expect(page.locator("#flow-task")).to_have_attribute("data-task-id", "task-Current")
@@ -160,7 +167,7 @@ def test_mail_read_failure_keeps_current_pipeline_and_pause_available(portal, br
     page = browser_page
     pipeline = pipeline_state(control="running", status="waiting_for_mail")
     pauses = []
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
     page.route(
         "**/api/recommendations/state",
         lambda route: route.fulfill(status=503, json={"message": "Synthetic mail unavailable"}),
@@ -169,7 +176,7 @@ def test_mail_read_failure_keeps_current_pipeline_and_pause_available(portal, br
     def pause(route):
         pauses.append(route.request.post_data_json)
         pipeline.update(control="paused", status="paused")
-        route.fulfill(json=pipeline)
+        route.fulfill(json=served(pipeline))
 
     page.route("**/api/pipeline/pause", pause)
     page.goto(portal.origin + "/#flow")
@@ -186,7 +193,7 @@ def test_unknown_start_response_still_allows_idempotent_pause(portal, browser_pa
     page = browser_page
     pipeline = pipeline_state()
     requests = []
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
 
     def start(route):
         requests.append(("start", route.request.post_data_json))
@@ -196,7 +203,7 @@ def test_unknown_start_response_still_allows_idempotent_pause(portal, browser_pa
     def pause(route):
         requests.append(("pause", route.request.post_data_json))
         pipeline.update(control="paused", status="paused")
-        route.fulfill(json=pipeline)
+        route.fulfill(json=served(pipeline))
 
     page.route("**/api/pipeline/start", start)
     page.route("**/api/pipeline/pause", pause)
@@ -222,7 +229,7 @@ def test_current_pipeline_uses_one_continue_skip_and_direct_return(portal, brows
         items=[{"recommendation_id": "rec-one", "company": "First", "status": "needs_input"}],
     )
     actions = []
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
 
     def command(route):
         action = route.request.url.rsplit("/", 1)[-1]
@@ -239,7 +246,7 @@ def test_current_pipeline_uses_one_continue_skip_and_direct_return(portal, brows
                 control="paused", status="needs_input", current_recommendation_id="rec-one"
             )
             pipeline["items"][0]["status"] = "needs_input"
-        route.fulfill(json=pipeline)
+        route.fulfill(json=served(pipeline))
 
     for action in ("continue", "skip", "return"):
         page.route(f"**/api/pipeline/{action}", command)
@@ -263,7 +270,7 @@ def test_hung_start_times_out_without_replay_and_pause_still_works(portal, brows
     page = browser_page
     pipeline = pipeline_state()
     requests = []
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
 
     def start(route):
         requests.append(("start", route.request.post_data_json))
@@ -273,7 +280,7 @@ def test_hung_start_times_out_without_replay_and_pause_still_works(portal, brows
     def pause(route):
         requests.append(("pause", route.request.post_data_json))
         pipeline.update(control="paused", status="paused")
-        route.fulfill(json=pipeline)
+        route.fulfill(json=served(pipeline))
 
     page.route("**/api/pipeline/start", start)
     page.route("**/api/pipeline/pause", pause)
@@ -333,7 +340,7 @@ def test_unknown_old_job_does_not_lock_next_job_after_explicit_skip(portal, brow
         status="needs_input",
         current_recommendation_id="rec-one",
     )
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
     continues = []
 
     def resume(route):
@@ -342,11 +349,11 @@ def test_unknown_old_job_does_not_lock_next_job_after_explicit_skip(portal, brow
 
     def skip(route):
         pipeline.update(current_recommendation_id="rec-two")
-        route.fulfill(json=pipeline)
+        route.fulfill(json=served(pipeline))
 
     def restore(route):
         pipeline.update(current_recommendation_id="rec-one")
-        route.fulfill(json=pipeline)
+        route.fulfill(json=served(pipeline))
 
     pipeline["items"] = [{"recommendation_id": "rec-one", "status": "skipped"}]
     page.route("**/api/pipeline/continue", resume)
@@ -448,7 +455,7 @@ def test_ticker_names_the_running_step_and_the_step_that_failed(portal, browser_
         ],
     )
     flow = {"enabled": True, "mode": "application", "tasks": [task], "active_task": task}
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
     page.route("**/api/flow/*", lambda route: route.fulfill(json=flow))
     page.goto(portal.origin + "/#flow")
     ticker = page.locator("#flow-automation .flow-ticker")
@@ -485,7 +492,7 @@ def test_ticker_names_a_job_stopped_while_fetching_its_jd(portal, browser_page):
             "source_error_code": "network_error",
         },
     )
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
     page.goto(portal.origin + "/#flow")
     ticker = page.locator("#flow-automation .flow-ticker")
     expect(ticker.locator(".flow-ticker-job")).to_have_text("Synthetic Co - Engineer")
@@ -500,7 +507,7 @@ def test_ticker_says_a_score_decision_waits_for_confirmation(portal, browser_pag
     pipeline = pipeline_state(
         id="synthetic-pipeline", status="needs_input", wait_reason="score_approval"
     )
-    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=pipeline))
+    page.route("**/api/pipeline/state", lambda route: route.fulfill(json=served(pipeline)))
     page.goto(portal.origin + "/#flow")
     expect(page.locator("#flow-automation .flow-ticker-text")).to_have_text("等你确认是否投递")
 
@@ -600,12 +607,16 @@ def test_filled_jobs_get_a_tab_each_and_are_recorded_as_submitted_there(portal, 
     writes = []
 
     def read(route):
-        route.fulfill(json=pipeline_state(id="synthetic-pipeline", queue_mode=True, items=waiting))
+        route.fulfill(
+            json=served(pipeline_state(id="synthetic-pipeline", queue_mode=True, items=waiting))
+        )
 
     def mark(route):
         writes.append(route.request.post_data_json)
         waiting.pop()
-        route.fulfill(json=pipeline_state(id="synthetic-pipeline", queue_mode=True, items=waiting))
+        route.fulfill(
+            json=served(pipeline_state(id="synthetic-pipeline", queue_mode=True, items=waiting))
+        )
 
     page.route("**/api/pipeline/state", read)
     page.route("**/api/pipeline/mark-submitted", mark)

@@ -444,6 +444,7 @@ class ApplicationPipeline:
             for item in state["items"]:
                 if any(same_company(name, item.get("company") or "") for name in listed):
                     item["target_company"] = True
+                item["view"] = current_job.entry_view(state, item)
             return state | {
                 "notice": self._notice(state),
                 "enabled": self._owner and not self._closed.is_set() and not self._runtime_error,
