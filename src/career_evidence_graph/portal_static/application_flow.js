@@ -325,9 +325,11 @@
   // The step inside "matching" and "materials", read from the current job's saved stages.
   function pipelineStep() {
     if (pipeline?.control !== "running") return "";
-    const task = flow?.active_task?.id === pipeline.active_task_id ? flow.active_task : null;
+    // While matching, the task is recorded only on the current job's item.
+    const taskId = pipeline.active_task_id || (pipeline.status === "matching" ? pipeline.items?.find(row => row.recommendation_id === pipeline.current_recommendation_id)?.task_id : null);
+    const task = taskId && flow?.active_task?.id === taskId ? flow.active_task : null;
     const busy = name => ["queued", "running"].includes((name === "material_consistency" ? task?.material_consistency : task?.stages?.[name])?.status);
-    if (pipeline.status === "matching") return !pipeline.active_task_id ? "正在核对岗位来源并建立任务" : busy("analysis") ? "正在分析岗位 JD 与要求" : "正在计算当前岗位匹配度";
+    if (pipeline.status === "matching") return !taskId ? "正在核对岗位来源并建立任务" : busy("analysis") ? "正在分析岗位 JD 与要求" : "正在计算当前岗位匹配度";
     if (pipeline.status !== "generating_resume" || !task) return "";
     const steps = [["resume", "正在生成简历"], ["export", "正在导出简历 PDF"], ["letter", "正在撰写求职信"], ["letter_export", "正在导出求职信 PDF"], ["material_consistency", "正在核对简历与求职信是否一致"]];
     return steps.find(([name]) => busy(name))?.[1] || "";
