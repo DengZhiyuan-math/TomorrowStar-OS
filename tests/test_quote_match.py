@@ -71,3 +71,18 @@ def test_a_quote_may_skip_whole_sentences_but_not_reword_or_cut_one():
     assert not found("The user explained A. The user noted C, briefly.")  # reworded
     assert not found("The user explained A. user noted C.")  # partial sentence
     assert locate(source, "The user explained A. The user noted C.") is None  # not opted in
+
+
+def test_jd_tolerances_apply_only_when_opted_in():
+    jd = (
+        "Experience working with continuous integration (CI) pipelines.\n"
+        "A Master's degree in Computer Science."
+    )
+    shortened = "Experience with continuous integration (CI) pipelines."
+    elided = "A Master's ... in Computer Science"
+    assert locate(jd, shortened) is None
+    assert locate(jd, elided) is None
+    start, end, how = locate(jd, shortened, allow={"shortened"})
+    assert (jd[start:end], how) == (jd.splitlines()[0], "shortened")
+    start, end, how = locate(jd, elided, allow={"elided"})
+    assert (jd[start:end], how) == ("A Master's degree in Computer Science", "elided")

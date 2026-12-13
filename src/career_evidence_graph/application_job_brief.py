@@ -29,6 +29,7 @@ from .application_storage import private_root
 from .career_portal_data import PortalDataError
 from .codex_cli import CodexCLIError, run_codex_exec
 from .codex_cli import output_validation_marker as _output_validation_marker
+from .quote_match import locate
 from .validation.hashing import record_digest as digest
 from .validation.models import CodexCLIConfig
 
@@ -99,115 +100,17 @@ def _job(application):
     return job
 
 
-def _quote_span(quote, jd, start=0):
-    """Where a quote occurs in the JD from ``start``, ignoring typography only."""
-    from .quote_match import quote_span
-
-    return quote_span(jd, quote, start)
+# A JD quote names the JD's own passage despite a trailing period, "..." elisions,
+# a few dropped words or lightly reworded function words; the brief keeps the JD text.
+_JD_QUOTES = frozenset({"trailing", "elided", "shortened", "reworded"})
 
 
 def _literal_jd_quote(quote, jd):
-    """The literal JD passage a quote names; retain exact matches and source spans.
-
-    A quote that elides words with "..." (2026-11-04: "a Master's ... in Computer
-    Science") becomes the whole passage from its first to its last piece, when the
-    pieces occur in order within one paragraph.
-    """
-    span = _quote_span(quote, jd)
-    if span is None and quote.rstrip(".;:,!? ") != quote:
-        # A quote cut mid-line that ends with its own period (2026-11-10, Capco:
-        # "... with drift detection." for "... with drift detection, performance ...").
-        span = _quote_span(quote.rstrip(".;:,!? "), jd)
-    pieces = [piece.strip() for piece in re.split(r"\.\.\.|\u2026", quote) if piece.strip()]
-    if span is None and len(pieces) > 1:
-        spans, start = [], 0
-        for piece in pieces:
-            found = _quote_span(piece, jd, start)
-            if found is None:
-                break
-            spans.append(found)
-            start = found[1]
-        else:
-            if "\n" not in jd[spans[0][0] : spans[-1][1]]:
-                span = (spans[0][0], spans[-1][1])
-    if span is None:
-        shortened = _shortened_jd_line(quote, jd)
-        if shortened is not None:
-            return shortened
+    """The literal JD passage a quote names; raises when it names none."""
+    found = locate(jd, quote, _JD_QUOTES)
+    if found is None:
         raise _invalid("岗位引用必须来自岗位全文。")
-    return jd[span[0] : span[1]]
-
-
-def _shortened_jd_line(quote, jd):
-    """The one JD line or sentence a quote shortens by dropping a few of its words.
-
-    2026-11-09, UniDistance: "Experience with continuous integration (CI) ..." for the
-    JD's "Experience in working with continuous integration (CI) ..." rejected the whole
-    brief. The quote's words must occur in order and cover at least 80% of the passage;
-    a changed word or more than one such passage keeps the quote rejected.
-    """
-
-    def words(text):
-        return [word.strip(".,;:").casefold() for word in text.split() if word.strip(".,;:")]
-
-    def in_order(needle, haystack):
-        remaining = iter(haystack)
-        return all(word in remaining for word in needle)
-
-    wanted = words(quote)
-    if len(wanted) < 3:
-        return None
-    passages = set()
-    for line in jd.splitlines():
-        for passage in {line.strip(), *re.split(r"(?<=[.!?;])\s+", line.strip())}:
-            have = words(passage)
-            if have and len(wanted) >= 0.8 * len(have) and in_order(wanted, have):
-                passages.add(passage)
-    # A sentence and its own line can both match; the sentence is the passage named.
-    shortest = min(passages, key=len, default=None)
-    if shortest is not None and all(shortest in passage for passage in passages):
-        return shortest
-    # A quote of several lines names several passages; each line is matched on its own.
-    return None if "\n" in quote.strip() else _reworded_jd_sentence(wanted, jd, words)
-
-
-# A JD's "We're hiring" becomes the model's "You're hiring" (2026-11-18, DeepJudge).
-PRONOUNS = {
-    pronoun + suffix
-    for pronoun in ("we", "you", "they", "our", "your", "their")
-    for suffix in ("", "'re", "\u2019re", "'ll", "\u2019ll", "'ve", "\u2019ve")
-}
-# "Experience with MySQL" for the JD's "Experience in MySQL" (2026-12-11, NCR Voyix).
-PREPOSITIONS = {"with", "within", "from", "into", "onto", "upon", "about"}
-
-
-def _reworded_jd_sentence(wanted, jd, words):
-    """The one JD sentence a quote rewords lightly (2026-11-26, Thomson Reuters:
-    "Be an Innovative: ..." for "Be Innovative: ...", "You are an adaptable learner"
-    for "We are seeking an adaptable learner"). The quote names it only when it is
-    clearly the closest sentence and every word longer than three letters occurs in
-    it; the brief keeps the JD's own wording.
-    """
-    from difflib import SequenceMatcher
-
-    scored = []
-    for line in jd.splitlines():
-        for passage in {line.strip(), *re.split(r"(?<=[.!?;])\s+", line.strip())}:
-            have = words(passage)
-            # Only short function words may differ ("an", "you"); a changed content
-            # word ("staging" for "production") keeps the quote rejected.
-            if have and {word for word in wanted if len(word) > 3} - PRONOUNS - PREPOSITIONS <= set(
-                have
-            ):
-                scored.append((SequenceMatcher(None, wanted, have).ratio(), passage))
-    scored.sort(key=lambda row: row[0], reverse=True)
-    if not scored or scored[0][0] < 0.8:
-        return None
-    best = scored[0][1]
-    # A line and its own sentence may tie; another passage close behind is ambiguous.
-    if any(score > scored[0][0] - 0.1 and best not in passage for score, passage in scored[1:]):
-        return None
-    return best
+    return jd[found[0] : found[1]]
 
 
 def _literal_group_quote(quote, jd):
