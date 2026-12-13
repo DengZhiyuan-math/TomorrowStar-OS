@@ -884,3 +884,17 @@ def test_without_claude_or_with_its_failure_the_usage_limit_stays_an_error(tmp_p
             runner=LimitedRunner({"is_error": True, "result": "limit"}),
             environment={"TOMORROWSTAR_CLAUDE_CONFIG": "/c"},
         )
+
+
+def test_usage_limit_reads_codex_message_and_reset_time():
+    from career_evidence_graph.codex_cli import usage_limit
+
+    assert usage_limit("ordinary failure") is None
+    assert usage_limit("You've hit your usage limit.") == ""
+    assert (
+        usage_limit("You've hit your usage limit. Upgrade or try again at Dec 14th, 2026 3:05 PM.")
+        == "Dec 14th, 2026 3:05 PM"
+    )
+    # Inside a JSONL event the reset time stops before the closing quote.
+    event = '{"type":"error","message":"You\'ve hit your usage limit. try again at 3:05 PM"}'
+    assert usage_limit(event) == "3:05 PM"

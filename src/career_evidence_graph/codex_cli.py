@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
@@ -327,6 +328,16 @@ def _check_schema_unchanged(path: Path, original: bytes) -> None:
 CLAUDE_CONFIG_ENVIRONMENT = "TOMORROWSTAR_CLAUDE_CONFIG"
 CLAUDE_FALLBACK_MODEL = "claude-opus-5-5"
 USAGE_LIMIT = "hit your usage limit"
+# Codex says when the limit resets: "... try again at Dec 14th, 2026 3:05 PM."
+_USAGE_LIMIT = re.compile(
+    re.escape(USAGE_LIMIT) + r'(?:[^\n]*?try again at ([^.\n"]+(?:\.\d+)?[^.\n"]*))?'
+)
+
+
+def usage_limit(text) -> str | None:
+    """None unless Codex said it hit its usage limit; then when it resets, or ""."""
+    found = _USAGE_LIMIT.search(str(text or ""))
+    return None if found is None else (found[1] or "").strip()
 
 
 def _claude_fallback(
@@ -512,7 +523,7 @@ def run_codex_exec(
         claude_config = source_environment.get(CLAUDE_CONFIG_ENVIRONMENT) or os.environ.get(
             CLAUDE_CONFIG_ENVIRONMENT
         )
-        if process.returncode != 0 and claude_config and USAGE_LIMIT in (process.stdout or ""):
+        if process.returncode != 0 and claude_config and usage_limit(process.stdout) is not None:
             return _claude_fallback(
                 config,
                 prompt,

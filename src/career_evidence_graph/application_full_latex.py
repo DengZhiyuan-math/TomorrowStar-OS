@@ -23,6 +23,7 @@ from .application_information import (
 from .application_prism import archive_sources, validate_archive
 from .career_portal_data import PortalDataError
 from .codex_cli import CodexCLIError
+from .model_call import failure_receipt
 from .resume_presentation import (
     PRESENTATION_INSTRUCTIONS,
     PRESENTATION_POLICY_VERSION,
@@ -1370,15 +1371,7 @@ deleted text merely because its source changed. Important fact/responsibility co
                 config, prompt, timeout_seconds=180, allow_non_repository=True
             )
     except (CodexCLIError, OSError, subprocess.TimeoutExpired) as exc:
-        helper.atomic_write_json(
-            directory / "model-result.json",
-            {
-                "status": "failed",
-                "error_type": type(exc).__name__,
-                "raw_stdout_jsonl": getattr(exc, "raw_stdout_jsonl", ""),
-                "redacted_stderr": getattr(exc, "redacted_stderr", ""),
-            },
-        )
+        helper.atomic_write_json(directory / "model-result.json", failure_receipt(exc))
         raise PortalDataError(
             "resume_model_unavailable", "完整LaTeX生成未完成，请保留记录后明确重试。", 503
         ) from exc

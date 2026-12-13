@@ -35,6 +35,7 @@ from .application_match import POLICY_VERSION, match_configuration, match_config
 from .application_storage import private_root
 from .career_portal_data import ApplicationStore, CareerCatalog, PortalDataError, _identifier
 from .codex_cli import CodexCLIError, run_codex_exec
+from .model_call import failure_receipt
 from .public_site import Profile, PublicSiteSource
 from .resume_presentation import ENGINE_SHA256 as _PRESENTATION_ENGINE_SHA256
 from .resume_presentation import (
@@ -498,15 +499,7 @@ def tailor_resume(
     try:
         result = runner(config, prompt, timeout_seconds=180, allow_non_repository=True)
     except (CodexCLIError, OSError, subprocess.TimeoutExpired) as exc:
-        helper.atomic_write_json(
-            directory / "model-result.json",
-            {
-                "status": "failed",
-                "error_type": type(exc).__name__,
-                "raw_stdout_jsonl": getattr(exc, "raw_stdout_jsonl", ""),
-                "redacted_stderr": getattr(exc, "redacted_stderr", ""),
-            },
-        )
+        helper.atomic_write_json(directory / "model-result.json", failure_receipt(exc))
         raise PortalDataError(
             "resume_model_unavailable", "Codex 简历生成未完成，请稍后重试。", 503
         ) from exc

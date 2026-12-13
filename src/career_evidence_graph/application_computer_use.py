@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from .codex_cli import usage_limit
+
 REPORT_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -514,19 +516,15 @@ def run_fill(
     if code != 0 or not _valid_report(report):
         # 2026-11-11, Celonis: the Codex account ran out of usage mid-fill and the stop
         # said only "no valid report". Codex prints the limit and when it resets.
-        limit = re.search(
-            r"hit your usage limit.*?(?:try again at ([^\n]+?))?\.?\s*$",
-            (run / "codex.log").read_text(encoding="utf-8", errors="replace"),
-            re.M,
-        )
+        reset = usage_limit((run / "codex.log").read_text(encoding="utf-8", errors="replace"))
         return {
             "status": "failed",
-            "usage_limit": bool(limit),
+            "usage_limit": reset is not None,
             "summary": (
                 "Codex 账号用量额度已用完"
-                + (f"，{limit[1]} 后可继续" if limit[1] else "")
+                + (f"，{reset} 后可继续" if reset else "")
                 + "；页面保留已填内容。"
-                if limit
+                if reset is not None
                 else f"Computer Use 未返回有效报告（退出码 {code}）。"
             ),
             "run": str(run),

@@ -15,6 +15,7 @@ from .application_recommendations import normalize_message
 from .application_storage import private_root
 from .career_portal_data import PortalDataError
 from .codex_cli import CodexCLIError, run_codex_exec
+from .model_call import failure_code, failure_receipt
 from .validation.hashing import record_digest as digest
 from .validation.models import CodexCLIConfig
 
@@ -32,6 +33,13 @@ RECOMMENDATION_QUERY = (
     + " OR ".join(f"from:{domain}" for domain in _SENDER_DOMAINS)
     + ")"
 )
+
+# Gmail's own reason names for the runner failures model_call.failure_code tells apart.
+_CALL_FAILURES = {
+    "match_cli_missing": "cli_missing",
+    "match_model_timeout": "model_timeout",
+    "match_cli_auth_required": "login_required",
+}
 
 
 def _recommendation_sender(address: str) -> bool:
@@ -653,28 +661,10 @@ def read_recommendation_emails(
         result["reason"] = str(error)
         payload = {"status": "failed", "reason": str(error)}
     except (CodexCLIError, OSError, subprocess.TimeoutExpired) as error:
-        raw = getattr(error, "raw_stdout_jsonl", getattr(error, "output", "")) or ""
-        stderr = getattr(error, "redacted_stderr", getattr(error, "stderr", "")) or ""
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8", errors="replace")
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", errors="replace")
-        payload = {
-            "status": "failed",
-            "error_type": type(error).__name__,
-            "raw_stdout_jsonl": raw,
-            "redacted_stderr": stderr,
-        }
-        if isinstance(
-            error, FileNotFoundError
-        ) or "configured Codex CLI executable is unavailable" in str(error):
-            result["reason"] = "cli_missing"
-        elif isinstance(error, subprocess.TimeoutExpired) or "timed out" in str(error).lower():
-            result["reason"] = "model_timeout"
-        elif re.search(
-            r"not logged in|login required|not authenticated|unauthorized", stderr, re.I
-        ):
-            result["reason"] = "login_required"
+        payload = failure_receipt(error)
+        raw = payload["raw_stdout_jsonl"]
+        if reason := _CALL_FAILURES.get(failure_code(error, None)):
+            result["reason"] = reason
     helper.atomic_write_json(directory / "model-result.json", payload)
     (directory / "raw-events.jsonl").write_text(raw, encoding="utf-8")
     (directory / "raw-events.jsonl").chmod(0o600)

@@ -19,7 +19,12 @@ from pathlib import Path
 
 from ._vendor import job_apply_store as helper
 from .career_portal_data import PortalDataError
-from .codex_cli import CodexCLIError, output_validation_marker, validate_recorded_result
+from .codex_cli import (
+    CodexCLIError,
+    output_validation_marker,
+    usage_limit,
+    validate_recorded_result,
+)
 from .validation.hashing import record_digest as digest
 from .validation.hashing import sha256_digest
 
@@ -203,9 +208,8 @@ def failure_reason(directory: Path) -> str | None:
                     continue
                 if isinstance(event, dict) and event.get("type") == "error":
                     messages.append(str(event.get("message") or ""))
-            limit = re.search(r"usage limit.*?try again at ([^.\n]+(?:\.\d+)?[^.\n]*)", text)
-            if limit:
-                return f"模型账号用量额度已用完，{limit[1].strip()} 后可继续"
+            if reset := usage_limit(text):
+                return f"模型账号用量额度已用完，{reset} 后可继续"
             stderr = _APPROVAL_NOTICE.sub("", str(receipt.get("redacted_stderr") or ""))
             detail = (messages or [stderr])[-1].strip()
             if detail:
