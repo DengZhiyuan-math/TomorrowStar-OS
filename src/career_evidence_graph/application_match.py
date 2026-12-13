@@ -42,6 +42,7 @@ from .career_portal_data import PortalDataError
 from .codex_cli import CodexCLIError, run_codex_exec
 from .model_call import EVALUATION, failure_code, is_known_failure
 from .model_call import send as send_model_call
+from .quote_match import locate, owning_source
 from .validation.hashing import record_digest as digest
 from .validation.models import CodexCLIConfig
 
@@ -491,7 +492,7 @@ def _prompt_requirements(requirements):
 
 
 def _rebind_misplaced_quotes(requirement, sources):
-    """Move a literal quote cited under the wrong handle to the one source that holds it.
+    """Move a Source Quote cited under the wrong handle to the one source that holds it.
 
     Installed MC-11: one handle mistake withheld nine judgments. A quote found in no
     source, or in several, keeps its citation and fails validation as before.
@@ -500,11 +501,13 @@ def _rebind_misplaced_quotes(requirement, sources):
     for citation in requirement["citations"]:
         quote, cited = citation.get("quote"), sources.get(citation.get("source_id"))
         # Only a supplied source's handle moves; unknown or whole-document IDs stay invalid.
-        if not isinstance(quote, str) or not quote.strip() or not cited or quote in cited["text"]:
+        if not isinstance(quote, str) or not quote.strip() or not cited:
             continue
-        holders = [key for key, row in sources.items() if row["available"] and quote in row["text"]]
-        if len(holders) == 1:
-            citation["source_id"], moved = holders[0], True
+        if locate(cited["text"], quote) is not None:
+            continue
+        texts = {key: row["text"] for key, row in sources.items() if row["available"]}
+        if (owner := owning_source(quote, texts)) is not None:
+            citation["source_id"], moved = owner, True
     if moved:
         requirement["source_ids"] = list(
             dict.fromkeys(citation["source_id"] for citation in requirement["citations"])

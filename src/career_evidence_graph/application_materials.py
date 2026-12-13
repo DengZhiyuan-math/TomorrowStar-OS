@@ -16,6 +16,7 @@ from .application_draft import review_findings
 from .application_information import applicable_answers, fact_for
 from .career_portal_data import PortalDataError
 from .codex_cli import run_codex_exec
+from .quote_match import locate
 from .validation.hashing import record_digest as digest
 from .validation.models import CodexCLIConfig
 
@@ -400,17 +401,18 @@ def generate_material(
             ):
                 raise ValueError("invalid paragraph")
             references = []
-            for identifier, quote in zip(
-                paragraph["source_ids"], paragraph["source_quotes"], strict=True
+            for index, (identifier, quote) in enumerate(
+                zip(paragraph["source_ids"], paragraph["source_quotes"], strict=True)
             ):
                 source = by_id.get(identifier)
-                if (
-                    source is None
-                    or not isinstance(quote, str)
-                    or not quote.strip()
-                    or quote not in source["text"]
-                ):
+                found = (
+                    locate(source["text"], quote)
+                    if source is not None and isinstance(quote, str)
+                    else None
+                )
+                if found is None:
                     raise ValueError("unbound source quotation")
+                paragraph["source_quotes"][index] = source["text"][found[0] : found[1]]
                 references.append(source)
                 used[identifier] = source
             if paragraph["kind"] == "fact" and not references:

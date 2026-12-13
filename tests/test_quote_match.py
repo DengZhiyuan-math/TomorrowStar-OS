@@ -1,0 +1,51 @@
+import pytest
+
+from career_evidence_graph.quote_match import locate, owning_source
+
+
+def test_exact_quote_is_found_as_is():
+    assert locate("Built a Python service.", "Python service") == (8, 22, "exact")
+
+
+def test_typography_is_ignored_and_source_characters_are_returned():
+    text = "It’s the user’s own — design."
+    start, end, how = locate(text, "it's the user's own - design")
+    assert how == "typography"
+    assert text[start:end] == "It’s the user’s own — design"
+
+
+def test_a_folded_quote_inside_a_longer_word_is_not_found():
+    assert locate("Wrote JavaScript tooling.", "java") is None
+
+
+def test_a_changed_word_is_not_found():
+    assert locate("Reduced latency by 40%.", "Reduced latency by 50%") is None
+
+
+def test_unknown_tolerance_is_refused():
+    with pytest.raises(ValueError):
+        locate("text", "text", allow={"paraphrase"})
+
+
+def test_owning_source_names_the_one_holder_despite_typography():
+    texts = {"a": "Led the “Atlas” migration.", "b": "Wrote tests."}
+    assert owning_source('the "Atlas" migration', texts) == "a"
+
+
+def test_owning_source_keeps_none_when_several_or_none_hold_it():
+    texts = {"a": "Used Python daily.", "b": "Taught Python."}
+    assert owning_source("Python", texts) is None
+    assert owning_source("Rust", texts) is None
+
+
+def test_match_moves_a_curly_quote_to_the_one_source_that_holds_it():
+    from career_evidence_graph.application_match import _rebind_misplaced_quotes
+
+    sources = {
+        "s1": {"available": True, "text": "Wrote tests."},
+        "s2": {"available": True, "text": "Led the “Atlas” migration."},
+    }
+    requirement = {"citations": [{"source_id": "s1", "quote": 'the "Atlas" migration'}]}
+    _rebind_misplaced_quotes(requirement, sources)
+    assert requirement["citations"][0]["source_id"] == "s2"
+    assert requirement["source_ids"] == ["s2"]

@@ -105,3 +105,28 @@ def quote_span(text, quote, start=0):
             return origin[found], stop
         position = found + 1
     return None
+
+
+# Opt-in tolerances beyond typography; empty until a caller moves its own here.
+_TOLERANCES = frozenset()
+
+
+def locate(text, quote, allow=frozenset()):
+    """Where a Source Quote sits in ``text``: (start, end, how), or None.
+
+    ``how`` names the tolerance that found it: ``exact`` or ``typography``. Further
+    tolerances are opt-in per caller through ``allow``; callers store ``text[start:end]``.
+    """
+    if unknown := set(allow) - _TOLERANCES:
+        raise ValueError(f"unknown quote tolerance: {sorted(unknown)}")
+    span = quote_span(text, quote)
+    if span is None:
+        return None
+    start, end = span
+    return start, end, "exact" if str(text)[start:end] == str(quote) else "typography"
+
+
+def owning_source(quote, texts, allow=frozenset()):
+    """The one key in ``texts`` whose text holds ``quote``; None when none or several do."""
+    owners = [key for key, text in texts.items() if locate(text, quote, allow) is not None]
+    return owners[0] if len(owners) == 1 else None

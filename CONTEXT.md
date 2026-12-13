@@ -191,6 +191,14 @@ manual Submit, keeping its record so it can be retried or declined. At most five
 at once; parking is not a skip and not a submission.
 _Avoid_: Skipped job, submitted application, Submit wait reason
 
+**Source Quote (来源引文)**:
+The exact text a model gives to back a statement, which must be found in the original text
+of the source it names. Typography (quote marks, dashes, width, case, line breaks) is
+ignored when checking; any further tolerance (skipped sentences, elisions, shortened or
+reworded JD lines) applies only where the caller opts into it. The stored quote is always
+the source's own characters.
+_Avoid_: Citation, jd_quote, evidence text, paraphrase
+
 **Job Recommendation (岗位推荐)**:
 A mail- or page-sourced lead to a possible job opportunity. Its presence does not establish
 that the original JD is complete, the opening is current, or the user is qualified.
