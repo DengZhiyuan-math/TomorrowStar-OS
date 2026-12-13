@@ -86,3 +86,37 @@ def test_jd_tolerances_apply_only_when_opted_in():
     assert (jd[start:end], how) == (jd.splitlines()[0], "shortened")
     start, end, how = locate(jd, elided, allow={"elided"})
     assert (jd[start:end], how) == ("A Master's degree in Computer Science", "elided")
+
+
+def test_one_unmarked_middle_gap_is_an_elision_of_the_whole_line():
+    # 2026-12-13: the model dropped part of a list without writing "...".
+    line = (
+        "Analytical Problem Solving: Ability to explore unknown datasets, validate retrieval "
+        "results and maintain data reliability during migration or archival."
+    )
+    jd = f"About the role.\n{line}\nOther duties."
+    quote = (
+        "Analytical Problem Solving: Ability to maintain data reliability during migration "
+        "or archival."
+    )
+    assert locate(jd, quote) is None
+    start, end, how = locate(jd, quote, allow={"elided"})
+    assert (jd[start:end], how) == (line, "elided")
+    # Two gaps, or a changed word, still name nothing.
+    assert (
+        locate(
+            jd,
+            "Analytical Problem Solving: Ability to validate retrieval or archival.",
+            allow={"elided"},
+        )
+        is None
+    )
+    assert (
+        locate(
+            jd,
+            "Analytical Problem Solving: Ability to maintain data quality during "
+            "migration or archival.",
+            allow={"elided"},
+        )
+        is None
+    )

@@ -134,6 +134,8 @@ def locate(text, quote, allow=frozenset()):
     if "elided" in allow and (found := _elided(text, quote)):
         return found
     words = _words(quote)
+    if "elided" in allow and (passage := _gapped(text, words)):
+        return _passage_span(text, passage, "elided")
     if "shortened" in allow and (passage := _shortened(text, words)):
         return _passage_span(text, passage, "shortened")
     if "reworded" in allow and "\n" not in quote.strip() and (passage := _reworded(text, words)):
@@ -193,6 +195,32 @@ def _elided(text, quote):
     if "\n" in text[spans[0][0] : spans[-1][1]]:
         return None
     return spans[0][0], spans[-1][1], "elided"
+
+
+def _gapped(text, wanted):
+    """The one JD line or sentence a quote shortens by one unmarked middle gap.
+
+    2026-12-13: "Analytical Problem Solving: Ability to maintain data reliability ..."
+    for the JD's "... Ability to explore unknown datasets, validate retrieval results and
+    maintain data reliability ...". The words before and after the gap are the passage's
+    own, in place, as with an elision written "..."; more than one passage names none.
+    """
+    passages = set()
+    for passage in _passages(text):
+        have = _words(passage)
+        gap = len(have) - len(wanted)
+        if gap < 1:
+            continue
+        head = next(
+            (i for i, (a, b) in enumerate(zip(wanted, have, strict=False)) if a != b),
+            len(wanted),
+        )
+        if 0 < head < len(wanted) and wanted[head:] == have[head + gap :]:
+            passages.add(passage)
+    shortest = min(passages, key=len, default=None)
+    if shortest is not None and all(shortest in passage for passage in passages):
+        return shortest
+    return None
 
 
 def _words(text):
