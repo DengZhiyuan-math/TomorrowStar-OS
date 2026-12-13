@@ -23,6 +23,7 @@ from .application_resume_content import PADDING_RULE, Contract, Text
 from .application_resume_render import _ESCAPES, SYMBOLS, SYMBOLS_V1, _text, symbol_escapes
 from .career_portal_data import PortalDataError
 from .material_author import AUTHOR, author_call, record_rejection
+from .quote_match import locate, owning_source
 from .validation.hashing import record_digest as digest
 
 BEGIN_BODY = "% BEGIN LETTER BODY"
@@ -164,43 +165,12 @@ def validate_letter(content, *, sources=None, application=None, inputs_revision=
                         "letter quotation is outside delivered source scope: source id "
                         f"{identifier} is not a delivered source; copy ids exactly"
                     )
-                if not _quoted(quote, by_id[identifier]["text"]):
+                if locate(by_id[identifier]["text"], quote, _LETTER_QUOTES) is None:
                     raise ValueError(
                         "letter quotation is outside delivered source scope: the quote for "
                         f"{identifier} is not verbatim in that source"
                     )
     return value
-
-
-def _quoted(quote, source):
-    """A quote is literal, or whole literal sentences of the source in their order.
-
-    2026-11-18 (Exa): twice the writer quoted a fact without one middle sentence;
-    each sentence was exact but the quote was refused. Skipping a sentence is
-    allowed; a reworded or partial sentence is not.
-    """
-    from .quote_match import fold
-
-    # 2026-11-24: typography (apostrophes, dashes, case, spacing) never fails a quote.
-    return _literal_sentences(quote, source) or _literal_sentences(fold(quote)[0], fold(source)[0])
-
-
-def _literal_sentences(quote, source):
-    if quote in source:
-        return True
-    start = 0
-    for sentence in re.split(r"(?<=[.!?])\s+", quote.strip()):
-        found = source.find(sentence, start)
-        while found >= 0 and not (
-            (found == 0 or re.search(r"[.!?]\s+$", source[:found]))
-            and re.match(r"\s|$", source[found + len(sentence) :])
-            and sentence[-1] in ".!?"
-        ):
-            found = source.find(sentence, found + 1)
-        if found < 0:
-            return False
-        start = found + len(sentence)
-    return True
 
 
 def _template_parts(template):
@@ -563,6 +533,10 @@ def _delivered_sources(fixed_inputs, sources):
     )
 
 
+# A letter may quote whole source sentences with others skipped (2026-11-18, Exa).
+_LETTER_QUOTES = frozenset({"sentences"})
+
+
 def _repair_fact_source_id(identifier, quote, texts):
     """Recover a malformed career-library hash using the exact fact locator and quote."""
     malformed = re.fullmatch(r"career-library:([0-9a-f]+):(facts/[^:]+)", identifier)
@@ -573,7 +547,7 @@ def _repair_fact_source_id(identifier, quote, texts):
         for source_id, text in texts.items()
         if source_id.startswith("career-library:")
         and source_id.split(":", 2)[-1] == malformed[2]
-        and quote in text
+        and locate(text, quote, _LETTER_QUOTES) is not None
     ]
     return matches[0] if len(matches) == 1 else identifier
 
@@ -587,12 +561,8 @@ def _repair_source_id(identifier, quote, texts):
     repaired = _repair_fact_source_id(identifier, quote, texts)
     if repaired in texts or not quote.strip() or not identifier.startswith("career-library:"):
         return repaired
-    owners = [
-        source_id
-        for source_id, text in texts.items()
-        if source_id.startswith("career-library:") and _quoted(quote, text)
-    ]
-    return owners[0] if len(owners) == 1 else identifier
+    library = {key: text for key, text in texts.items() if key.startswith("career-library:")}
+    return owning_source(quote, library, _LETTER_QUOTES) or identifier
 
 
 def _aligned_quotes(row, eligible, application, brief=None):
@@ -627,7 +597,7 @@ def _aligned_quotes(row, eligible, application, brief=None):
         owners = [
             identifier
             for identifier in ids
-            if identifier in texts and _quoted(quote, texts[identifier])
+            if identifier in texts and locate(texts[identifier], quote, _LETTER_QUOTES)
         ]
         if len(owners) > 1:
             return row

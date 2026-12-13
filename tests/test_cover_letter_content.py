@@ -887,25 +887,6 @@ def test_letter_v5_maps_latin_one_signs_and_v4_keeps_its_own_table(tmp_path):
     assert "Research · modelling --- 20 °C." in v4["tex"]
 
 
-def test_a_quote_may_skip_whole_sentences_but_not_reword_or_cut_one():
-    # 2026-11-18 (Exa): the writer twice left one middle sentence out of a fact quote.
-    from career_evidence_graph.application_cover_letter import _quoted
-
-    source = (
-        "The user explained A. This is a limit. The user distinguished B; neither substitutes."
-        " This does not attribute parser work. The user noted C. The answer did not establish D."
-    )
-    assert _quoted("This is a limit. The user distinguished B; neither substitutes.", source)
-    assert _quoted(
-        "The user explained A. This is a limit. The user distinguished B; neither substitutes."
-        " The user noted C.",
-        source,
-    )
-    assert not _quoted("The user noted C. The user explained A.", source)  # order changed
-    assert not _quoted("The user explained A. The user noted C, briefly.", source)  # reworded
-    assert not _quoted("The user explained A. user noted C.", source)  # partial sentence
-
-
 def test_the_writer_sees_no_citation_of_an_application_only_answer():
     """2026-11-19 (Novartis): the analysis cited an answer the letter may not use."""
     from career_evidence_graph.application_cover_letter import _cited_only

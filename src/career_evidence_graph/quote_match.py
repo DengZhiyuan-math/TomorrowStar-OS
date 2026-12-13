@@ -107,8 +107,8 @@ def quote_span(text, quote, start=0):
     return None
 
 
-# Opt-in tolerances beyond typography; empty until a caller moves its own here.
-_TOLERANCES = frozenset()
+# Opt-in tolerances beyond typography, each named by the caller that needs it.
+_TOLERANCES = frozenset({"sentences"})
 
 
 def locate(text, quote, allow=frozenset()):
@@ -119,11 +119,42 @@ def locate(text, quote, allow=frozenset()):
     """
     if unknown := set(allow) - _TOLERANCES:
         raise ValueError(f"unknown quote tolerance: {sorted(unknown)}")
+    text, quote = str(text), str(quote)
     span = quote_span(text, quote)
-    if span is None:
-        return None
-    start, end = span
-    return start, end, "exact" if str(text)[start:end] == str(quote) else "typography"
+    if span is not None:
+        start, end = span
+        return start, end, "exact" if text[start:end] == quote else "typography"
+    if "sentences" in allow:
+        return _whole_sentences(text, quote)
+    return None
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _whole_sentences(text, quote):
+    """Whole source sentences in their order, others skipped between them.
+
+    2026-11-18 (Exa): the letter writer twice quoted a fact without one middle
+    sentence; each sentence was exact. A reworded or partial sentence still fails.
+    """
+    start = first = None
+    for sentence in _SENTENCE_END.split(quote.strip()):
+        if sentence[-1:] not in ".!?":
+            return None
+        position = start or 0
+        while (span := quote_span(text, sentence, position)) is not None:
+            found, end = span
+            if (found == 0 or re.search(r"[.!?]\s+$", text[:found])) and re.match(
+                r"\s|$", text[end:]
+            ):
+                break
+            position = found + 1
+        if span is None:
+            return None
+        first = found if first is None else first
+        start = end
+    return first, start, "sentences"
 
 
 def owning_source(quote, texts, allow=frozenset()):

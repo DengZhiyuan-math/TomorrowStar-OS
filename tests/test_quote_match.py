@@ -49,3 +49,25 @@ def test_match_moves_a_curly_quote_to_the_one_source_that_holds_it():
     _rebind_misplaced_quotes(requirement, sources)
     assert requirement["citations"][0]["source_id"] == "s2"
     assert requirement["source_ids"] == ["s2"]
+
+
+def test_a_quote_may_skip_whole_sentences_but_not_reword_or_cut_one():
+    # 2026-11-18 (Exa): the letter writer twice left one middle sentence out of a quote.
+    source = (
+        "The user explained A. This is a limit. The user distinguished B; neither substitutes."
+        " This does not attribute parser work. The user noted C. The answer did not establish D."
+    )
+
+    def found(quote):
+        return locate(source, quote, allow={"sentences"}) is not None
+
+    assert found("This is a limit. The user distinguished B; neither substitutes.")
+    assert found(
+        "The user explained A. This is a limit. The user distinguished B; neither substitutes."
+        " The user noted C."
+    )
+    assert found("the user explained A. The user noted C.")  # typography still ignored
+    assert not found("The user noted C. The user explained A.")  # order changed
+    assert not found("The user explained A. The user noted C, briefly.")  # reworded
+    assert not found("The user explained A. user noted C.")  # partial sentence
+    assert locate(source, "The user explained A. The user noted C.") is None  # not opted in
