@@ -2,6 +2,8 @@
 
 ## 当前 Module 迁移与 Codex 接管主线 — 2026-10-26
 
+**2026-12-14 更新：** 原生自动接管已移除，表单统一由通用 Computer Use 在普通浏览器中填写，见 [ADR 0001](adr/0001-remove-native-takeover.md)。 本节有关接管的内容保留其历史含义。
+
 当前接口契约与迁移顺序见[正式设计](module-interfaces-and-migration-design.md)，
 分步状态见[剩余开发地图](../.scratch/module-completion-2026-10-26/map.md)和
 [当前交接](../.scratch/module-completion-2026-10-26/current-handoff.md)。

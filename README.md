@@ -6,6 +6,9 @@ materials, form filling and upload. **The user performs final Submit.**
 
 ## Current product and development
 
+**2026-12-14:** Native Codex takeover is removed; forms are filled by general Computer Use on a
+normal browser ([ADR 0001](docs/adr/0001-remove-native-takeover.md)). The takeover notes below are history.
+
 **2026-10-29:** MC-06–MC-10 are closed. Real Codex takeover passed on the general path (MC-10:
 four tools only, fills confirmed answers on the original page, never submits); the single installed
 App was updated with one signed native driver and passed verify, signing and permission checks.

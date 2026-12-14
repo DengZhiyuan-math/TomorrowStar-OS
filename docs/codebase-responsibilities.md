@@ -38,6 +38,8 @@ turn、原页工具或业务完成判断；页面权限始终为 false。后端�
 构造休眠 Adapter，既有材料 `codex_cli` 的职责不变。MC-21 起两者共用 App 专用 Codex HOME：后端设置 `TOMORROWSTAR_CODEX_HOME`，`codex_cli.validate_codex_home` 按条目名拒绝个人上下文（含 `config.toml`、`AGENTS.override.md`、符号链接），`codex exec` 先核对该目录已登录、并以 `--ignore-user-config`/`--ignore-rules` 禁用 memories/apps/plugins/hooks；接管禁用 `memories`；目录不可用或未登录时后端不配置接管（启动时核对一次）；合成模式不设置该目录。MC-22 起 App 设置“自动接管…”（`portal.json` 的 `automatic_takeover`，缺省为开，`takeover_executor` 目前只有 `codex`）在单岗位真实模式下传 `--automatic-takeover`；后端按 `cua_driver.reviewed_native_assistance_policy()` 构造唯一审查过的策略交给 Worker，接管配置不成时把原因交给 Pipeline，岗位停下时显示“自动接管不可用：原因”。原页操作、活动停写和可靠恢复仍
 属于后续任务，源码验收不代表安装 App 已具备这些能力。
 
+**2026-12-14 更新：** 原生自动接管已移除，表单统一由通用 Computer Use 在普通浏览器中填写，见 [ADR 0001](adr/0001-remove-native-takeover.md)。 上述接管配置、`--automatic-takeover`、Pipeline 的接管请求与“自动接管不可用”等待均已删除；`codex_cli` 的专用 Codex HOME 保留给模型调用。
+
 后续 [T03 原页只读工具](../.scratch/codex-assist-t03-2026-10-25/implementation.md)
 由 `application_worker_browser` 负责固定原页、文档及接管引用核验，返回限量 DOM 和 PNG；
 由 `application_codex_assist` 负责协议排队和图像内容编码。`progress` 不执行页面观察，
@@ -236,6 +238,7 @@ MC-08 结案（2026-10-27）：Pipeline 新增命名控制 `pause`、`continue_c
 `capture_mail`、`admit`、`begin_material_edit`（`cancel_current` 原有）；`request(action, payload)` 仅为薄映射，MC-14 移除。Portal 以路由表映射到
 这些方法，`/api/flow/worker-action` 的 pause/skip/select/observe 与材料编辑路由经 Pipeline。Worker 新增公开入口 `takeover_candidate`、
 `request_takeover`（Pipeline 调用）；`technical_blocker`、`record_takeover_failure`、`archive_stopped_assistance`、`takeover_pending_intent` 仅 Worker 内部使用。
+（2026-12-14：Pipeline 不再调用 `request_takeover`，Worker 侧接管入口随原生接管移除，见 [ADR 0001](adr/0001-remove-native-takeover.md)。）
 `begin_material_edit` 经 Flow 已注册的 `bound_worker_state` 回调读取 Worker 停写状态（与 `_pause_owned_worker` 同一读取器，非新增穿透）。
 
 MC-14 结案（2026-10-27，隔离副本实施）：新增 `application_runtime.py`（`open_runtime(...)` 与 `ApplicationRuntime.stop_writes/close`）负责组装、启动和关闭；

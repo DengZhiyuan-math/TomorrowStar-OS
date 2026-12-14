@@ -7,13 +7,13 @@
 ## 日常产品入口
 
 **日常用户入口是 App**（唯一的 `~/Applications/TomorrowStar.app`）。用户从 App 启动和控制申请；
-脚本遇阻时由 App 经 Worker 调用 Codex 接管（只用产品提供的四个原页工具，不是 Codex 自带的 computer use），可接续时交回脚本，否则处理到
-Submit 前并返回“填写完成”。Codex 是 App 调用的执行能力，不是用户须先进入的入口。最终 Submit 手动。
+表单由 App 调用通用 Computer Use 在普通浏览器中填写，处理到 Submit 前并返回“填写完成”；
+原生自动接管已于 2026-12-14 移除（[ADR 0001](adr/0001-remove-native-takeover.md)）。Codex 是 App 调用的执行能力，不是用户须先进入的入口。最终 Submit 手动。
 
 依据：[Module 设计](module-interfaces-and-migration-design.md)文首“日常用户入口是 App”段（2026-10-26），
 以及[已确认的设计决定](module-interfaces-and-migration-design.md#已确认的设计决定)的“用户入口”行。
 
-实现现状：App 自动派发与统一控制由 MC-08（T09）实现；MC-22 起自动接管在 App 设置中默认开启、可关闭。
+实现现状：App 自动派发与统一控制由 MC-08（T09）实现；MC-22 的自动接管设置已随原生接管一起移除。
 MC-10 真实模型一般场景验收已于 2026-10-29 结案，安装版同日更新；GUI 实际使用核对属 MC-11，状态见
 [剩余开发地图](../.scratch/module-completion-2026-10-26/map.md#当前票据与硬依赖)。不表示回到 10-22 的使用方式。
 

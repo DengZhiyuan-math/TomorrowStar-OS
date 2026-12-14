@@ -100,6 +100,11 @@ stays enabled: `code_mode_only` models run their tool calls through it. `thread/
 has its own 15 s bound; other requests keep the 2 s default. One signed native
 driver serves the script and takeover in the installed App.
 
+**Update — 2026-12-14.** Native takeover is removed: the App no longer configures or
+requests it, and forms are filled by general Computer Use on a normal browser. The
+Worker-browser fill fallback and cua-driver page reading stay. See
+[ADR 0001](docs/adr/0001-remove-native-takeover.md).
+
 [T03](.scratch/codex-assist-t03-2026-10-25/implementation.md) adds an explicit
 read-only original-Page callback and event service. `progress()` consumes and
 queues protocol events; `service_readonly()` performs at most one observation
