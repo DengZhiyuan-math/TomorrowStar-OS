@@ -194,7 +194,6 @@ def open_runtime(
     worker_cua_click_route: str = "trusted",
     worker_codex_assist_config: dict | None = None,
     worker_native_assistance_policy: dict | None = None,
-    takeover_unavailable_reason: str | None = None,
     worker_synthetic_browser_root: Path | None = None,
     package_resources: Path | None = None,
     native_host_identity=None,
@@ -267,7 +266,6 @@ def open_runtime(
             worker_cua_click_route=worker_cua_click_route,
             worker_codex_assist_config=worker_codex_assist_config,
             worker_native_assistance_policy=worker_native_assistance_policy,
-            takeover_unavailable_reason=takeover_unavailable_reason,
             worker_synthetic_browser_root=worker_synthetic_browser_root,
             package_resources=package_resources,
             native_host_identity=native_host_identity,
@@ -314,7 +312,6 @@ def _assemble(
     worker_cua_click_route,
     worker_codex_assist_config,
     worker_native_assistance_policy,
-    takeover_unavailable_reason,
     worker_synthetic_browser_root,
     package_resources,
     native_host_identity,
@@ -769,7 +766,6 @@ def _assemble(
                 flow,
                 runtime.intake,
                 worker,
-                takeover_unavailable_reason=takeover_unavailable_reason,
                 computer_use=computer_use,
             )
         except (PortalDataError, OSError, ValueError, KeyError, TypeError) as error:

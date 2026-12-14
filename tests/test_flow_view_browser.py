@@ -14,7 +14,6 @@ pytestmark = pytest.mark.worker_browser
 
 RUNNING = "当前阶段仍有执行记录"
 IDLE = "任务已保存，尚未开始分析"
-TAKEOVER = "已自动交给 Codex 接续原页"
 
 
 @contextmanager
@@ -58,44 +57,6 @@ def test_next_step_follows_the_projected_activity(
         task = browser_page.locator("#flow-task")
         expect(task).to_contain_text(shown)
         expect(task).not_to_contain_text(hidden)
-
-
-@pytest.mark.parametrize(
-    ("notice", "takeover_title"),
-    [
-        ({"kind": "takeover", "title": "已交给 Codex 接续", "message": TAKEOVER}, True),
-        (None, True),
-    ],
-)
-def test_pipeline_notice_shows_a_live_takeover_only(
-    portal, browser_page, tmp_path, notice, takeover_title
-):
-    from playwright.sync_api import expect
-
-    with _flow_portal(portal, tmp_path) as active:
-
-        def read(route):
-            state = json.loads(route.fetch().body())
-            assert state["notice"] is None and state["notification"] is None
-            state.update(
-                id="synthetic-pipeline",
-                control="running",
-                status="filling",
-                notice=notice,
-                takeover_request={"title": "已交给 Codex 接续", "message": TAKEOVER}
-                if takeover_title
-                else None,
-            )
-            route.fulfill(json=state)
-
-        browser_page.route("**/api/pipeline/state", read)
-        browser_page.goto(active.origin + "/#flow")
-        automation = browser_page.locator("#flow-automation")
-        expect(automation).to_contain_text("正在填写并上传申请材料")
-        if notice:
-            expect(automation).to_contain_text(TAKEOVER)
-        else:
-            expect(automation).not_to_contain_text(TAKEOVER)
 
 
 def test_wait_notice_keeps_the_notification_text(portal, browser_page, tmp_path):

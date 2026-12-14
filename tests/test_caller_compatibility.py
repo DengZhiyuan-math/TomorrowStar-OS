@@ -9,13 +9,9 @@ from pathlib import Path
 
 import pytest
 from test_career_portal_http import _running_portal
-from test_pipeline_takeover_chain import _job, _turn, _until
-from test_pipeline_takeover_chain import chain as chain
 from test_runtime_assembly import roots as roots
 from test_single_application_worker import single_worker as single_worker
-from test_worker_assistance_return_service import COUNTRY_CLICK, make_report, select_country
 from test_worker_assistance_return_service import returning as returning
-from test_worker_codex_assistance import block
 from test_worker_codex_assistance import retained_assistance_page as retained_assistance_page
 from test_worker_native_takeover import native_page as native_page
 
@@ -38,11 +34,6 @@ APP_NOTIFICATION_STATUSES = {
     "paused",
     "interrupted",
     "no_matches",
-}
-TAKEOVER_NOTICE = {
-    "kind": "takeover",
-    "title": "已交给 Codex 接续",
-    "message": "已自动交给 Codex 接续原页",
 }
 
 
@@ -161,25 +152,6 @@ def test_wait_notification_is_the_page_notice(tmp_path):
         assert app_decodes(json.dumps(state).encode())
     finally:
         pipeline.close()
-
-
-def test_running_takeover_is_a_page_notice_only_while_it_holds_the_job(chain):
-    worker, pipeline = chain.service, chain.pipeline
-    assert pipeline.snapshot()["notice"] is None
-    with worker.store.applications.write_lock():
-        block(worker, "unsupported_control", field="country")
-    _until(lambda: (_job(chain).get("assistance") or {}).get("status") == "claimed")
-    state = _until(lambda: (s := pipeline.snapshot())["notice"] and s)
-    # The App's Dock notification stays empty; only the page shows the takeover.
-    assert state["notice"] == TAKEOVER_NOTICE
-    assert state["notification"] is None and app_decodes(json.dumps(state).encode())
-    # Codex returns the segment to the script; the released takeover is no notice.
-    _turn(chain, planned=COUNTRY_CLICK, effect=select_country, report=make_report())
-    chain.runner.tick()
-    assert _job(chain)["assistance"]["status"] == "released"
-    after = pipeline.snapshot()
-    assert after["takeover_request"]["title"] == TAKEOVER_NOTICE["title"]
-    assert after["notice"] is None
 
 
 HANDOFF = [sys.executable, str(ROOT / "scripts/run_codex_handoff.py")]

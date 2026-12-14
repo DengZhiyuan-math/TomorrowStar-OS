@@ -72,7 +72,6 @@ MATERIAL_EDIT_ACTIONS = {
 }
 MATERIAL_EDIT_STOPPING = {
     "worker_running": "正在暂停当前填写，原页与材料保留；请稍后再保存修改。",
-    "assistance_stopping": "正在确认 Codex 已停止操作原页，原页与材料保留；请稍后再保存修改。",
     "pending_intent": "原页仍有结果未明的动作，需先核验原页；材料修改暂不保存。",
     "continuation_pending": "原页继续操作尚在核验，请稍后再保存修改。",
 }
@@ -250,7 +249,6 @@ class ApplicationPipeline:
         worker,
         *,
         interval=1,
-        takeover_unavailable_reason=None,
         computer_use=None,
     ):
         self.flow, self.intake, self.worker = flow, intake, worker
@@ -261,8 +259,6 @@ class ApplicationPipeline:
         self._salary_runs = {}
         self._confirmation_reads = {}
         self._outcome_read = None
-        # Automatic takeover is on but could not be configured at startup (MC-22).
-        self.takeover_unavailable_reason = takeover_unavailable_reason
         self.path = Path(flow.root) / "pipeline.json"
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         lock_path = self.path.with_suffix(".lock")
@@ -381,8 +377,7 @@ class ApplicationPipeline:
 
     def snapshot(self):
         # A read holds only this process's guard. It parsed the 125 MB flow record
-        # several times (7-10 s per poll) under the shared write lock, and the
-        # Worker's takeover checks waited 1.7 s on it at the median (2026-11-05);
+        # several times (7-10 s per poll) under the shared write lock (2026-11-05);
         # every record it reads is replaced atomically.
         with self._guard:
             state = deepcopy(self._load())
@@ -873,8 +868,6 @@ class ApplicationPipeline:
 
     def _edit_stop(self, state, task):
         """Read the owned Worker; a reason means its writers have not confirmed a stop."""
-        from .application_worker import assistance_stop_pending
-
         reader = (
             getattr(self.flow, "callbacks", {}).get("bound_worker_state") or self.worker.snapshot
         )
@@ -892,8 +885,6 @@ class ApplicationPipeline:
         reason = (
             "worker_running"
             if current.get("control") != "paused"
-            else "assistance_stopping"
-            if assistance_stop_pending(job)
             else "pending_intent"
             if job.get("intent")
             else "continuation_pending"
@@ -2030,11 +2021,6 @@ class ApplicationPipeline:
                 },
             )
             task = self._task(state)
-            worker_job = next(
-                row
-                for row in self.worker.snapshot()["jobs"]
-                if row["application_id"] == task["application_id"]
-            )
         if state.get("wait_reason") == "precision_adjustment":
             item = next(row for row in state["items"] if row.get("task_id") == task["id"])
             current = self.worker.snapshot()
@@ -2079,39 +2065,22 @@ class ApplicationPipeline:
                 self._save(state)
                 return self.snapshot()
             task = self._task(state)
-        held = worker_job.get("assistance") or {}
-        if (
-            held.get("status") == "stopped"
-            and (held.get("stop") or {}).get("reason") == "native_turn_completed"
-            and "outcome" not in held
-            and "superseded" not in held
-            and worker_job["status"] in {"queued", "filling"}
-        ):
-            # A finished takeover outside a wait lost its outcome save. The
-            # Worker's own Continue lifts the stop and re-adopts that report;
-            # continue-current would wait for script writes that never return.
-            state.update(control="running", status="filling", notification=None, last_heartbeat=0)
-            self._save(state)
-            self.flow.worker_action(
-                task["id"], task["revision"], "resume", {"controller": state["controller"]}
-            )
-        else:
-            state.update(control="running", status="continuing_worker", notification=None)
-            self._save(state)
-            request = {
-                "request_id": payload["request_id"],
-                "controller": state["controller"],
-            }
-            try:
-                self.flow.worker_action(task["id"], task["revision"], "continue-current", request)
-            except PortalDataError as error:
-                if error.code != "page_lost":
-                    raise
-                # APP-13: the original page is gone; a new run opens a new one,
-                # at the job's corrected link when the user changed it.
-                task = self._rebind_job_url(state, task)
-                self.flow.worker_action(task["id"], task["revision"], "reopen-current", request)
-                state.update(status="filling", worker_runtime_id=None, last_heartbeat=0)
+        state.update(control="running", status="continuing_worker", notification=None)
+        self._save(state)
+        request = {
+            "request_id": payload["request_id"],
+            "controller": state["controller"],
+        }
+        try:
+            self.flow.worker_action(task["id"], task["revision"], "continue-current", request)
+        except PortalDataError as error:
+            if error.code != "page_lost":
+                raise
+            # APP-13: the original page is gone; a new run opens a new one,
+            # at the job's corrected link when the user changed it.
+            task = self._rebind_job_url(state, task)
+            self.flow.worker_action(task["id"], task["revision"], "reopen-current", request)
+            state.update(status="filling", worker_runtime_id=None, last_heartbeat=0)
 
     def plan_allowed(self, task_id, plan):
         """A high-value job's résumé plan is written once the user confirmed it (2026-11-12)."""
@@ -4374,10 +4343,6 @@ class ApplicationPipeline:
         ):
             self._stop(state, "needs_recheck", "填写控制权或运行身份已变化，已停止后台控制。")
             return
-        if current["control"] != "running" and self._begin_backend_recovery(
-            state, task, runtime_id
-        ):
-            return
         precision = job.get("precision_preparation") or {}
         if precision.get("status") == "ready" and job.get("reason") == "precision_adjustment":
             if (
@@ -4419,11 +4384,6 @@ class ApplicationPipeline:
             state.pop("pending_optional_cover_letter", None)
             state.update(status="filling", notification=None)
             self._save(state)
-        takeover = (
-            self._request_takeover(state, task, job, runtime_id, current)
-            if job["status"] == "needs_recheck"
-            else None
-        )
         optional_pending = (
             job["status"] == "ready_for_review"
             and current["control"] == "running"
@@ -4448,7 +4408,7 @@ class ApplicationPipeline:
                     "必需材料已就绪；可选求职信仍在准备，将在保留的原页补充。最终提交由你完成。",
                 )
                 self._save(state)
-        elif takeover is not True and job["status"] in {
+        elif job["status"] in {
             "ready_for_review",
             "needs_recheck",
             "cancelled",
@@ -4474,7 +4434,7 @@ class ApplicationPipeline:
                 "needs_recheck": "申请页面动作结果未明，已停止自动操作，请复核原页。",
                 "cancelled": "原申请任务已取消，自动流程已停止。",
             }
-            self._stop(state, job["status"], takeover or messages[job["status"]])
+            self._stop(state, job["status"], messages[job["status"]])
             return
         if current["control"] != "running":
             self._stop(state, "needs_recheck", "填写已暂停，保留原页；不会自动重放。")
@@ -4489,100 +4449,8 @@ class ApplicationPipeline:
             state["last_heartbeat"] = time.time()
             self._save(state)
 
-    def _request_takeover(self, state, task, job, runtime_id, current):
-        """True while this job's one system takeover runs; an error message keeps its reason.
-
-        Missing facts and a switched-off takeover have no candidate, so the ordinary
-        needs_recheck stop applies; a recorded capability failure or a takeover that is
-        on but could not be configured keeps its own reason.
-        """
-        if self._takeover_live((state.get("takeover_request") or {}).get("request_id"), job):
-            return True
-        assistance = job.get("assistance") or {}
-        reader = getattr(self.worker, "takeover_candidate", None)
-        if reader is None:
-            return None
-        expected = {
-            "expected_batch_id": state["worker_batch_id"],
-            "expected_run_id": runtime_id,
-            "expected_task_id": task["id"],
-        }
-        try:
-            blocker = reader(task["application_id"], **expected)
-            failed = (assistance.get("dispatch") or {}).get("failed_code")
-            if blocker is None and failed and job.get("reason") == failed:
-                # A capability failure is not retried; its own reason stays visible.
-                return f"Codex 接管暂不可用（{failed}），已保留原页与资料；不会自动重试。"
-            if (
-                blocker is None
-                and self.takeover_unavailable_reason
-                and reader(task["application_id"], **expected, hypothetical=True) is not None
-            ):
-                # The configuration is fixed at startup, like every App setting.
-                return (
-                    f"自动接管不可用：{self.takeover_unavailable_reason}。"
-                    "已保留原页与资料；处理后重新打开工作台，再点一次 Continue 继续。"
-                )
-            if blocker is None:
-                return None
-            key = {k: v for k, v in blocker.items() if k != "observed_at"}
-            # One request per blocker, explicit Continue and takeover slot; a repeat
-            # is idempotent, while a slot after a released checkpoint gets a new id.
-            # The takeover record trims settled history (2026-11-02), so its length
-            # alone no longer separates slots; the record's generation counter does.
-            generation = job.get("assistance_generation", 0)
-            key.update(
-                resume_serial=current.get("resume_serial", 0),
-                previous=assistance.get("id"),
-                history=len(job.get("assistance_history", [])),
-                **({"generation": generation} if generation else {}),
-            )
-            request_id = "takeover-" + digest(key)[:32]
-            state["takeover_request"] = {
-                "request_id": request_id,
-                "blocker": blocker,
-                "at": time.time(),
-            }
-            # Publish the fixed request before the Worker reserves the writer.
-            self._save(state)
-            receipt = self.worker.request_takeover(
-                task["application_id"],
-                **expected,
-                blocker=blocker,
-                request_id=request_id,
-            )
-            live = next(
-                (
-                    row
-                    for row in self.worker.snapshot().get("jobs", [])
-                    if row["application_id"] == task["application_id"]
-                ),
-                {},
-            )
-            if receipt["dispatch"]["request_id"] != request_id or not self._takeover_live(
-                request_id, live
-            ):
-                # Never report a released or stopped record as a running takeover.
-                raise PortalDataError(
-                    "assistance_takeover_unavailable",
-                    "接管请求没有建立新的操作范围，保留原页。",
-                    409,
-                )
-        except PortalDataError as error:
-            if state.get("takeover_request"):
-                state["takeover_request"]["error_code"] = error.code
-            return str(error)
-        # The App accepts notifications only on waits, so a running takeover is
-        # described on its request and the notification stays empty.
-        state["takeover_request"].update(
-            title="已交给 Codex 接续", message="已自动交给 Codex 接续原页"
-        )
-        state["notification"] = None
-        self._save(state)
-        return True
-
     def _notice(self, state):
-        """The page notice: the wait notification, else a takeover only while it holds the job."""
+        """The page notice: the source rate-limit wait, else the wait notification."""
         wait = state.get("source_wait") or {}
         if wait.get("until") and state.get("control") == "running":
             return {
@@ -4599,89 +4467,7 @@ class ApplicationPipeline:
                 "title": notification.get("title"),
                 "message": notification.get("message"),
             }
-        request = state.get("takeover_request") or {}
-        if not request.get("title") or self.worker is None:
-            return None
-        application_id = next(
-            (
-                item.get("application_id")
-                for item in state["items"]
-                if item.get("task_id") == state.get("active_task_id")
-            ),
-            None,
-        )
-        try:
-            job = next(
-                (
-                    row
-                    for row in self.worker.snapshot().get("jobs", [])
-                    if row["application_id"] == application_id
-                ),
-                {},
-            )
-            live = self._takeover_live(request.get("request_id"), job)
-        except (OSError, ValueError, TypeError, KeyError, PortalDataError, helper.StoreError):
-            live = False
-        return (
-            {"kind": "takeover", "title": request["title"], "message": request["message"]}
-            if live
-            else None
-        )
-
-    @staticmethod
-    def _takeover_live(request_id, job):
-        """This request's takeover still holds the job: claimed, or a finished turn returning."""
-        assistance = job.get("assistance") or {}
-        dispatch = assistance.get("dispatch") or {}
-        stop = assistance.get("stop")
-        return bool(
-            request_id
-            and dispatch.get("request_id") == request_id
-            and job.get("reason") == dispatch["blocker"]["code"]
-            and "failed_code" not in dispatch
-            and "superseded" not in assistance
-            and "outcome" not in assistance
-            and (
-                assistance["status"] in {"requested", "claimed"}
-                and stop is None
-                or (stop or {}).get("reason") == "native_turn_completed"
-            )
-        )
-
-    def _begin_backend_recovery(self, state, task, runtime_id):
-        candidate_reader = getattr(self.worker, "backend_recovery_candidate", None)
-        if candidate_reader is None:
-            return False
-        candidate = candidate_reader(
-            task["application_id"],
-            expected_batch_id=state["worker_batch_id"],
-            expected_run_id=runtime_id,
-            expected_task_id=task["id"],
-        )
-        if candidate is None:
-            return False
-        request = state.get("backend_recovery_request")
-        if not request or digest(request.get("candidate")) != digest(candidate):
-            request = {
-                "request_id": candidate.get("recovery_request_id") or uuid4().hex,
-                "candidate": candidate,
-            }
-            state["backend_recovery_request"] = request
-            # Publish the fixed request before asking the original Worker to act.
-            self._save(state)
-        receipt = self.worker.request_backend_recovery(
-            task["application_id"],
-            pipeline_id=state["id"],
-            expected_batch_id=state["worker_batch_id"],
-            expected_run_id=runtime_id,
-            expected_task_id=task["id"],
-            expected_assistance_ref=candidate["assistance_ref"],
-            request_id=request["request_id"],
-        )
-        state.update(status="recovering_worker", backend_recovery_id=receipt["request_id"])
-        self._save(state)
-        self._recover_worker(state)
-        return True
+        return None
 
     def _recover_worker(self, state):
         receipt = self.worker.recover_backend(state.get("backend_recovery_id"), state["id"])

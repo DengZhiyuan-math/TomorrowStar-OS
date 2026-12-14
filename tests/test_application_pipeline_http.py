@@ -280,39 +280,6 @@ def test_flow_worker_skip_routes_through_pipeline_skip(backend, tmp_path):
     assert state["current_requests"][0]["request_id"] == "worker-skip"
 
 
-# MC-08 S5: Pipeline confirms the stop before Flow saves an edited material candidate.
-
-
-def _claimed_codex(owner):
-    worker = owner.worker_service
-    state = worker.store.load()
-    job = state["jobs"][0]
-    identifier = job["application_id"]
-    job["form_state"] = {
-        "binding": {
-            "run_id": state["runtime"]["id"],
-            "page_id": job["page_observation"]["page_id"],
-            "document_token": "edit-gate-document",
-            "step": job["job_url"],
-        }
-    }
-    worker.store.save(state)
-    worker.request(
-        "request-assistance",
-        {
-            "application_id": identifier,
-            "binding": worker.assistance_context(identifier)["binding"],
-            "request_id": "edit-gate-request",
-        },
-    )
-    reference = worker.assistance_context(identifier)["assistance_ref"]
-    worker.request(
-        "claim-assistance",
-        {"application_id": identifier, "assistance_ref": reference, "request_id": "edit-gate"},
-    )
-    return identifier
-
-
 def _edit_payload(task, request_id="e" * 32):
     return {
         "task_id": task["id"],
@@ -322,67 +289,6 @@ def _edit_payload(task, request_id="e" * 32):
         "text": "Synthetic edited letter.",
         "request_id": request_id,
     }
-
-
-def test_edit_waits_for_confirmed_stop_before_candidate(backend, tmp_path):
-    owner, _reopen, _runner, _page = backend
-    pipeline, flow, worker = (
-        owner.application_pipeline_service,
-        owner.application_flow_service,
-        owner.worker_service,
-    )
-    identifier = _claimed_codex(owner)
-    task = flow.task_snapshot(pipeline.snapshot()["active_task_id"])
-    payload = json.dumps(_edit_payload(task)).encode()
-    flow_bytes = flow.path.read_bytes()
-    client, thread = _served(owner, tmp_path)
-    try:
-        status, _, raw = client.request(
-            "POST", "/api/flow/edit-material", body=payload, headers=client.write_headers()
-        )
-        assert status == 409 and json.loads(raw)["error"] == "material_edit_stopping", raw
-        assert flow.path.read_bytes() == flow_bytes
-        stopping = worker.store.load()
-        assistance = stopping["jobs"][0]["assistance"]
-        assert stopping["control"] == "paused" and "material_edit" not in stopping["jobs"][0]
-        assert assistance["status"] == "stopping"
-        assert assistance["stop"]["reason"] == "user_paused"
-        state = pipeline.snapshot()
-        assert state["control"] == "paused" and "material_edit_gate" not in state
-        # The original owner confirms Codex drained; only then may Flow see the edit.
-        worker.record_assistance_stop(
-            identifier,
-            worker.assistance_context(identifier)["assistance_ref"],
-            {
-                "tools_revoked": True,
-                "local_tools_drained": True,
-                "process_stopped": True,
-                "native_turn_id": None,
-                "native_turn_status": "idle",
-                "stop_status": "stopped",
-            },
-            request_id=assistance["stop"]["request_id"],
-        )
-        status, _, raw = client.request(
-            "POST", "/api/flow/edit-material", body=payload, headers=client.write_headers()
-        )
-        gate = pipeline.snapshot()["material_edit_gate"]
-    finally:
-        owner.shutdown()
-        thread.join(timeout=2)
-    # The confirmed gate hands the edit to the unchanged material checks.
-    assert json.loads(raw)["error"] != "material_edit_stopping", raw
-    current = worker.store.load()
-    assert gate == {
-        "request_id": "e" * 32,
-        "task_id": task["id"],
-        "task_revision": task["revision"],
-        "batch_id": current["batch_id"],
-        "run_id": current["runtime"]["id"],
-        "page_id": "original-page",
-        "confirmed_at": gate["confirmed_at"],
-    }
-    assert current["jobs"][0]["assistance"]["active_writer"] == "codex"
 
 
 def test_edit_gate_is_idempotent_and_preparation_edits_unchanged(backend, portal, tmp_path):
@@ -428,67 +334,6 @@ def test_edit_gate_is_idempotent_and_preparation_edits_unchanged(backend, portal
         )
         assert status == 409 and json.loads(raw)["error"] == "flow_worker_unavailable", raw
         assert (record.read_bytes() if record.exists() else None) == before
-
-
-RESUME_EDIT_ROUTES = {
-    "begin-automatic-edit": {},
-    "save-automatic-source": {
-        "expected_source_revision": "f" * 64,
-        "latex_source": "\\documentclass{article}\\begin{document}Edit\\end{document}",
-    },
-    "begin-prism-edit": {},
-    "finish-prism-edit": {},
-    "capture-prism-result": {},
-}
-
-
-@pytest.mark.parametrize("route", sorted(RESUME_EDIT_ROUTES))
-def test_resume_edit_during_filling_waits_for_confirmed_stop(backend, tmp_path, route):
-    owner, _reopen, _runner, _page = backend
-    pipeline, flow, worker = (
-        owner.application_pipeline_service,
-        owner.application_flow_service,
-        owner.worker_service,
-    )
-    identifier = _claimed_codex(owner)
-    task = flow.task_snapshot(pipeline.snapshot()["active_task_id"])
-    body = json.dumps(
-        {"task_id": task["id"], "task_revision": task["revision"]} | RESUME_EDIT_ROUTES[route]
-    ).encode()
-    flow_bytes = flow.path.read_bytes()
-    client, thread = _served(owner, tmp_path)
-    try:
-        status, _, raw = client.request(
-            "POST", "/api/flow/" + route, body=body, headers=client.write_headers()
-        )
-        assert status == 409 and json.loads(raw)["error"] == "material_edit_stopping", raw
-        assert flow.path.read_bytes() == flow_bytes
-        assistance = worker.store.load()["jobs"][0]["assistance"]
-        assert assistance["stop"]["reason"] == "user_paused"
-        assert "material_edit_gate" not in pipeline.snapshot()
-        worker.record_assistance_stop(
-            identifier,
-            worker.assistance_context(identifier)["assistance_ref"],
-            {
-                "tools_revoked": True,
-                "local_tools_drained": True,
-                "process_stopped": True,
-                "native_turn_id": None,
-                "native_turn_status": "idle",
-                "stop_status": "stopped",
-            },
-            request_id=assistance["stop"]["request_id"],
-        )
-        status, _, raw = client.request(
-            "POST", "/api/flow/" + route, body=body, headers=client.write_headers()
-        )
-        gate = pipeline.snapshot().get("material_edit_gate")
-    finally:
-        owner.shutdown()
-        thread.join(timeout=2)
-    # After the confirmed stop the route reaches its unchanged Flow checks.
-    assert status != 409 or json.loads(raw)["error"] != "material_edit_stopping", raw
-    assert gate["task_id"] == task["id"] and gate["page_id"] == "original-page"
 
 
 def test_edit_gate_reports_a_pending_intent_while_stopping(backend):
