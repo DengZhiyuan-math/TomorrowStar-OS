@@ -935,6 +935,14 @@ class RecommendationStore:
                 }
         for application in applications:
             if _listed_at(application, key):
+                if application.get("status") != "drafting":
+                    # 2026-12-14 (Google): a job the user already applied to, or settled
+                    # otherwise, is not recommended again.
+                    raise PortalDataError(
+                        "recommendation_already_applied",
+                        "这个岗位已有投递记录，不再推荐。",
+                        409,
+                    )
                 if not _same_saved_facts(record, application):
                     raise PortalDataError(
                         "recommendation_source_conflict",

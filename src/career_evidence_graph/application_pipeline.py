@@ -3157,10 +3157,12 @@ class ApplicationPipeline:
             if error.code not in {
                 "recommendation_posting_closed",
                 "recommendation_duplicate_uncertain",
+                "recommendation_already_applied",
             }:
                 raise
-            # A closed posting, or one whose company and title match an existing
-            # application (2026-11-22), leaves the queue unlisted and creates no record.
+            # A closed posting, one whose company and title match an existing application
+            # (2026-11-22), or one already applied to (2026-12-14) leaves the queue
+            # unlisted and creates no record.
             closed = state.setdefault("closed_postings", [])
             if record["id"] not in closed:
                 closed.append(record["id"])

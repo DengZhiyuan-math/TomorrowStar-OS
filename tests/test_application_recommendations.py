@@ -656,7 +656,8 @@ def test_existing_applied_note_remains_visible_and_is_never_overwritten(full_rec
     visible = store.snapshot()["recommendations"][0]
     with pytest.raises(PortalDataError) as conflict:
         store.select(row["id"], row["revision"])
-    assert conflict.value.code == "recommendation_source_conflict"
+    # Already applied (2026-12-14): the job is not recommended again, before any fact check.
+    assert conflict.value.code == "recommendation_already_applied"
     assert visible["selection_status"] == "source_conflict"
 
     assert visible["existing_application"] == {
@@ -1279,3 +1280,23 @@ def test_a_jd_made_only_of_structured_blocks_matches_itself():
     jd = "Responsibilities\nLead business banking segments.\n\nJob location\nHong Kong"
     assert _same_job_text(jd, jd)
     assert not _same_job_text(jd.replace("Lead", "Run"), jd)
+
+
+def test_a_job_already_applied_to_is_not_recommended_again(full_recommendation):
+    # 2026-12-14 (Google): the same posting came back after the user had applied.
+    store, row = full_recommendation
+    store.applications.create_application(
+        {
+            "company": "Synthetic",
+            "role_title": "Engineer",
+            "status": "applied",
+            "url": row["url"],
+            "notes": "Applied earlier.",
+        }
+    )
+
+    with pytest.raises(PortalDataError) as failure:
+        store.select(row["id"], row["revision"])
+
+    assert failure.value.code == "recommendation_already_applied"
+    assert len(store.applications.list_applications()) == 1
