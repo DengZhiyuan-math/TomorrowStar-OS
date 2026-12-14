@@ -26,7 +26,7 @@ from .application_explanations import adopted_analysis
 from .application_flow import (
     legacy_analysis_failure as _known_analysis_failure,
 )
-from .application_flow import pipeline_http_entry
+from .application_flow import pipeline_http_entry, writing_stop
 from .application_input_binding import job_input_revision
 from .application_match_refresh import match_refresh_running, require_no_other_match_refresh
 from .application_match_scoring import (
@@ -2471,11 +2471,8 @@ class ApplicationPipeline:
             resume.get("status") == "needs_recheck"
             and resume.get("error_code") == "resume_author_needs_recheck"
         ) or (
-            resume.get("status") == "failed"
-            # 2026-11-16 (Roche): an App restart during writing leaves flow_interrupted.
-            # 2026-12-06 (Capstone): an unreadable draft checkpoint asks to regenerate.
-            and resume.get("error_code")
-            in {"resume_latex_invalid", "flow_interrupted", "resume_draft_invalid"}
+            (stop := writing_stop(resume)) is not None
+            and stop.on_continue == "rerun"
             and (task.get("experience_handoff") or {}).get("status") != "adopted"
         ):
             retried = True

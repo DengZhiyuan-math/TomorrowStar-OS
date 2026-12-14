@@ -13,6 +13,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -326,68 +327,26 @@ def _preparation_progress(task, analysis):
     elif consistency["status"] in {"conflict", "failed", "needs_recheck"}:
         status = "needs_recheck" if consistency["status"] == "needs_recheck" else "waiting"
         reason = "material_consistency_required"
-    elif resume.get("status") == "failed" and resume.get("error_code") in {
-        "resume_author_material_required",
-        "resume_author_failed",
-        "resume_author_no_answer",
-    }:
-        status, reason = "waiting", "resume_author_input_required"
-        message = resume.get("error_message") or "简历写作停在一段经历上，已保留完成片段和原稿。"
-        if resume["error_code"] == "resume_author_material_required":
-            # 2026-11-28: Continue rewrites the stopped experience from its existing facts.
-            continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
-        if resume["error_code"] == "resume_author_no_answer":
-            message = "简历写作的模型调用没有返回结果，已保留完成片段；点继续只重发这一次调用。"
-            continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
-        if resume["error_code"] == "resume_author_failed":
-            # A model output that failed the program's check is not missing experience.
-            message = (
-                "简历写作的模型输出未通过程序核验，已保留原响应和完成片段；点继续会重新核验或重写。"
-            )
-            continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
-    elif (
-        resume.get("status") == "failed"
-        and resume.get("error_code") == "resume_plan_review_required"
+    elif stop := next(
+        (row for row in (writing_stop(resume), writing_stop(letter)) if row and row.reason),
+        None,
     ):
-        # 2026-11-12 (user decision): a high-value job's chosen experiences and order wait
-        # for the user before any experience is written.
-        status, reason = "waiting", "resume_plan_review"
+        part = resume if stop.stage == "resume" else letter
+        status, reason = "waiting", stop.reason
         message = (
-            "这是重点岗位：先核对每条要求的证据并勾选、排序放进简历的经历，"
-            "再核对每段经历的写作要点；之后系统写出各段条目，请你逐段核对表述。"
+            (part.get("error_message") or stop.message)
+            if stop.recorded_message_first
+            else stop.message
         )
-        continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
-    elif (
-        resume.get("status") == "failed"
-        and resume.get("error_code") == "resume_wording_review_required"
-    ):
-        # 2026-11-12 (user decision): the drafted bullets wait for the user before the
-        # résumé is assembled, reviewed and generated.
-        status, reason = "waiting", "resume_wording_review"
-        message = (
-            "这是重点岗位：每段经历写进简历的条目已列出。可以逐段写意见让系统只重写这一段，"
-            "或直接改文字后保存；都满意后点“确认表述并继续”，才生成简历并填写。"
-        )
-        continuation = {"task_id": task["id"], "attempt_id": resume.get("attempt_id")}
-    elif letter["status"] == "failed" and letter.get("error_code") in LETTER_CONTINUATIONS:
-        # The letter's writing call fails and continues exactly as a résumé author call.
-        status, reason = "waiting", "resume_author_input_required"
-        message = (
-            "求职信写作的模型调用没有返回结果；点继续只重发这一次调用。"
-            if letter["error_code"] == "letter_generation_no_answer"
-            else "求职信写作已停止或输出未通过程序核验，已保留原响应；点继续会重新核验或重写。"
-        )
-        continuation = {
-            "task_id": task["id"],
-            "attempt_id": letter.get("attempt_id"),
-            "stage": "letter",
-        }
+        continuation = {"task_id": task["id"], "attempt_id": part.get("attempt_id")}
+        if stop.stage == "letter":
+            continuation["stage"] = "letter"
     elif (
         export.get("status") == "failed"
         or letter["status"] == "failed"
         or letter_export["status"] == "failed"
         or resume.get("status") == "failed"
-        and resume.get("error_code") != "resume_author_paused"
+        and not _restarts_itself(resume)
     ):
         status, reason = "failed", "material_result_unknown"
         # 2026-11-28: name the failed part and its saved reason.
@@ -413,10 +372,7 @@ def _preparation_progress(task, analysis):
         status = "running"
     elif material_ready:
         status = "ready"
-    elif (
-        task["status"] in {"analysis_ready", "draft_ready"}
-        or resume.get("error_code") == "resume_author_paused"
-    ):
+    elif task["status"] in {"analysis_ready", "draft_ready"} or _restarts_itself(resume):
         status = "not_started"
     else:
         status, reason = "needs_recheck", "material_result_unknown"
@@ -550,8 +506,99 @@ def compact_match_rechecks(task):
 
 # The letter's writing and PDF stages; neither changes the résumé's task status.
 LETTER_STAGES = frozenset({"letter", "letter_export"})
-# Letter failures that one Continue retries; the same as the résumé author's.
-LETTER_CONTINUATIONS = frozenset({"letter_generation_failed", "letter_generation_no_answer"})
+
+
+@dataclass(frozen=True)
+class WritingStop:
+    """What one Writing Stop means (CONTEXT.md): what is shown and what Continue does.
+
+    ``on_continue``: ``"author"`` continues the stopped author attempt (resend the
+    call, rewrite the stopped experience, or resume a review); ``"rerun"`` lets
+    Continue run the stage again; ``"restart"`` restarts by itself when preparation
+    is next advanced.
+    """
+
+    stage: str
+    on_continue: str
+    reason: str | None = None
+    message: str | None = None
+    recorded_message_first: bool = False
+    consumes_generation: bool = False
+
+
+_INPUT = "resume_author_input_required"
+WRITING_STOPS = {
+    # 2026-11-28: Continue rewrites the stopped experience from its existing facts.
+    "resume_author_material_required": WritingStop(
+        "resume",
+        "author",
+        _INPUT,
+        "简历写作停在一段经历上，已保留完成片段和原稿。",
+        recorded_message_first=True,
+        consumes_generation=True,
+    ),
+    # A model output that failed the program's check is not missing experience.
+    "resume_author_failed": WritingStop(
+        "resume",
+        "author",
+        _INPUT,
+        "简历写作的模型输出未通过程序核验，已保留原响应和完成片段；点继续会重新核验或重写。",
+        consumes_generation=True,
+    ),
+    "resume_author_no_answer": WritingStop(
+        "resume",
+        "author",
+        _INPUT,
+        "简历写作的模型调用没有返回结果，已保留完成片段；点继续只重发这一次调用。",
+        consumes_generation=True,
+    ),
+    "resume_author_paused": WritingStop("resume", "restart", consumes_generation=True),
+    # 2026-11-12 (user decision): a high-value job's chosen experiences and order wait
+    # for the user before any experience is written.
+    "resume_plan_review_required": WritingStop(
+        "resume",
+        "author",
+        "resume_plan_review",
+        "这是重点岗位：先核对每条要求的证据并勾选、排序放进简历的经历，"
+        "再核对每段经历的写作要点；之后系统写出各段条目，请你逐段核对表述。",
+    ),
+    # 2026-11-12 (user decision): the drafted bullets wait for the user before the
+    # résumé is assembled, reviewed and generated.
+    "resume_wording_review_required": WritingStop(
+        "resume",
+        "author",
+        "resume_wording_review",
+        "这是重点岗位：每段经历写进简历的条目已列出。可以逐段写意见让系统只重写这一段，"
+        "或直接改文字后保存；都满意后点“确认表述并继续”，才生成简历并填写。",
+    ),
+    "resume_latex_invalid": WritingStop("resume", "rerun"),
+    # 2026-11-16 (Roche): an App restart stopped the writing.
+    "flow_interrupted": WritingStop("resume", "rerun"),
+    # 2026-12-06 (Capstone): an unreadable draft checkpoint.
+    "resume_draft_invalid": WritingStop("resume", "rerun"),
+    # The letter's writing call fails and continues exactly as a résumé author call.
+    "letter_generation_failed": WritingStop(
+        "letter",
+        "author",
+        _INPUT,
+        "求职信写作已停止或输出未通过程序核验，已保留原响应；点继续会重新核验或重写。",
+    ),
+    "letter_generation_no_answer": WritingStop(
+        "letter", "author", _INPUT, "求职信写作的模型调用没有返回结果；点继续只重发这一次调用。"
+    ),
+}
+
+
+def _restarts_itself(stage):
+    row = WRITING_STOPS.get(stage.get("error_code"))
+    return row is not None and row.on_continue == "restart"
+
+
+def writing_stop(stage):
+    """The Writing Stop a failed stage record holds, or None."""
+    if stage.get("status") != "failed":
+        return None
+    return WRITING_STOPS.get(stage.get("error_code"))
 
 
 # What the page reads of a task other than the active one (application mode).
@@ -5465,10 +5512,7 @@ class ApplicationFlowService:
             if analysis_only or task.get("worker_ref"):
                 return progress
             resume = progress["resume"]
-            if (
-                resume.get("status") == "failed"
-                and resume.get("error_code") == "resume_author_paused"
-            ):
+            if (stop := writing_stop(resume)) and stop.on_continue == "restart":
                 self.start(task_id, task_revision, "resume", retry=True, **request)
                 return self.progress(task_id)
             if progress["status"] in {"waiting", "needs_recheck", "failed"}:
@@ -5799,16 +5843,9 @@ class ApplicationFlowService:
             state, task = self._checked(task_id, task_revision)
             handoff = task.get("experience_handoff") or {}
             resume_stage = task["stages"]["resume"]
+            stop = writing_stop(resume_stage)
             failed_author = (
-                task["status"] == "failed"
-                and resume_stage.get("status") == "failed"
-                and resume_stage.get("error_code")
-                in {
-                    "resume_author_failed",
-                    "resume_author_material_required",
-                    "resume_author_paused",
-                    "resume_author_no_answer",
-                }
+                task["status"] == "failed" and stop is not None and stop.consumes_generation
             )
             if handoff.get("id") != generation_id or not (
                 task["status"] == "needs_input"
@@ -6508,23 +6545,8 @@ class ApplicationFlowService:
                 and fixed_writing["handoff"].get("status") != "adopted"
                 and not (
                     stage == "resume"
-                    and current.get("status") == "failed"
-                    and current.get("error_code")
-                    in {
-                        "resume_author_paused",
-                        "resume_author_failed",
-                        "resume_author_no_answer",
-                        # 2026-11-28: Continue rewrites the stopped experience from its facts.
-                        "resume_author_material_required",
-                        "resume_latex_invalid",
-                        # 2026-11-16 (Roche): an App restart stopped the writing.
-                        "flow_interrupted",
-                        # 2026-12-06 (Capstone): an unreadable draft checkpoint.
-                        "resume_draft_invalid",
-                        # 2026-11-12: a reviewed plan resumes its own unadopted handoff.
-                        "resume_plan_review_required",
-                        "resume_wording_review_required",
-                    }
+                    # A résumé Writing Stop may restart its own unadopted handoff.
+                    and getattr(writing_stop(current), "stage", None) == "resume"
                     and retry
                 )
             ):

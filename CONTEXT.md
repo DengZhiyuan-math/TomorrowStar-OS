@@ -199,6 +199,13 @@ reworded JD lines) applies only where the caller opts into it. The stored quote 
 the source's own characters.
 _Avoid_: Citation, jd_quote, evidence text, paraphrase
 
+**Writing Stop (写作停止)**:
+The recorded reason résumé or cover-letter writing stopped, named by its error code. One
+rule per code decides what the user is shown and what Continue does: resend the call,
+rewrite the stopped experience, rerun the stage, return to review, or nothing (a real
+failure).
+_Avoid_: Author failure, resume failure, writing error
+
 **Job Recommendation (岗位推荐)**:
 A mail- or page-sourced lead to a possible job opportunity. Its presence does not establish
 that the original JD is complete, the opening is current, or the user is qualified.
