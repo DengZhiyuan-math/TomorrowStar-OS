@@ -22,7 +22,6 @@ DEFAULT_THRESHOLDS = {"skip_below": 15, "manual_from": 75}
 # portal.json keys this page may change; the App applies them when it reopens.
 PORTAL_KEYS = (
     "application_processed_label",
-    "automatic_takeover",
     "match_second_opinion_claude_config",
 )
 
@@ -97,7 +96,6 @@ class Settings:
                         "application_processed_label"
                     )
                     or "",
-                    "automatic_takeover": (portal or {}).get("automatic_takeover") is not False,
                     "match_second_opinion_claude_config": (portal or {}).get(
                         "match_second_opinion_claude_config"
                     )
@@ -141,13 +139,14 @@ class Settings:
                 or set(value) != set(PORTAL_KEYS)
                 or not isinstance(value["application_processed_label"], str)
                 or len(value["application_processed_label"]) > 200
-                or not isinstance(value["automatic_takeover"], bool)
                 or not isinstance(value["match_second_opinion_claude_config"], str)
                 or len(value["match_second_opinion_claude_config"]) > 1000
             ):
                 raise PortalDataError("settings_invalid", "邮件与自动流程设置无效。", 400)
             portal = dict(self._portal())
-            portal["automatic_takeover"] = value["automatic_takeover"]
+            # 2026-12-14: native takeover is removed; an old saved switch is dropped.
+            portal.pop("automatic_takeover", None)
+            portal.pop("takeover_executor", None)
             for key in ("application_processed_label", "match_second_opinion_claude_config"):
                 # An empty field removes the option, as before it was set.
                 if value[key].strip():

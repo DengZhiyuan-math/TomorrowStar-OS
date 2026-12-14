@@ -79,9 +79,8 @@ def test_app_swift_inventory_is_unchanged():
     allowed = re.search(r"let allowed = \[(.*?)\]", APP).group(1)
     server = (ROOT / "macos/server.py").read_text()
     emitted = set(re.findall(r'"code": "([a-z-]+)"', server))
-    # Recorded gap: --codex-assist outside the single-job flow reaches the App as its
-    # generic invalid_ready_response message; App.swift stays unchanged in MC-15.
-    assert emitted - set(re.findall(r'"([a-z-]+)"', allowed)) == {"single-flow-required"}
+    # 2026-12-14: single-flow-required went with --codex-assist (native takeover removed).
+    assert emitted <= set(re.findall(r'"([a-z-]+)"', allowed))
 
 
 def test_app_endpoints_serve_the_decoded_pipeline_and_export(tmp_path):

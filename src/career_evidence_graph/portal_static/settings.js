@@ -59,9 +59,6 @@ function renderSettings(settings, replace = true) {
   const mail = settings.mail_and_flow.value;
   const label = node("input"); label.type = "text"; label.value = mail.application_processed_label;
   label.placeholder = "例如 Jobs/已处理";
-  const takeover = node("input"); takeover.type = "checkbox"; takeover.checked = mail.automatic_takeover;
-  const takeoverField = node("label", "settings-check");
-  takeoverField.append(takeover, node("span", "", "自动接管：脚本无法继续的页面交给填表执行者"));
   const claude = node("input"); claude.type = "text"; claude.value = mail.match_second_opinion_claude_config;
   claude.placeholder = "例如 ~/.claude-STOA";
 
@@ -78,9 +75,8 @@ function renderSettings(settings, replace = true) {
     ], () => ({ target_companies: companies.value.split("\n").map(name => name.trim()).filter(Boolean) })),
     settingsSection("邮件与自动流程", settings.mail_and_flow.available, [
       settingsField("Gmail 已处理标签", label, "留空时只收录邮件，不加标签也不归档。"),
-      takeoverField,
       settingsField("第二评分模型（Claude 配置目录）", claude, "留空时只用一个模型评分；Claude 填表也使用这个配置。"),
-    ], () => ({ mail_and_flow: { application_processed_label: label.value, automatic_takeover: takeover.checked, match_second_opinion_claude_config: claude.value } }), "这三项在重新打开 App 后生效。"),
+    ], () => ({ mail_and_flow: { application_processed_label: label.value, match_second_opinion_claude_config: claude.value } }), "这两项在重新打开 App 后生效。"),
   ];
   if (!replace && root.childElementCount) {
     // Swap values in place so the saved section keeps its status message.

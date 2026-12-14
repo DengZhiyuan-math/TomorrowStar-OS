@@ -12,7 +12,6 @@ import re
 import shutil
 import signal
 import stat
-import subprocess
 import sys
 import tempfile
 import threading
@@ -33,11 +32,9 @@ from career_evidence_graph.career_portal_data import PortalDataError  # noqa: E4
 from career_evidence_graph.codex_cli import (  # noqa: E402
     CODEX_HOME_ENVIRONMENT,
     CodexCLIError,
-    require_codex_sign_in,
     validate_codex_executable,
     validate_codex_home,
 )
-from career_evidence_graph.cua_driver import reviewed_native_assistance_policy  # noqa: E402
 
 
 def native_permission_tools(resources):
@@ -717,18 +714,6 @@ def main() -> int:
     parser.add_argument("--cover-letter-template", type=Path)
     parser.add_argument("--application-processed-label")
     parser.add_argument("--codex-executable", type=Path)
-    parser.add_argument(
-        "--codex-assist",
-        action="store_true",
-        help="Configure the dormant metadata-only Codex adapter; does not start a model turn.",
-    )
-    parser.add_argument(
-        "--automatic-takeover",
-        action="store_true",
-        help="Let the Worker hand a page the script cannot continue to the takeover executor.",
-    )
-    # Unknown values stay a stated takeover reason rather than a failed launch.
-    parser.add_argument("--takeover-executor", default="codex")
     # Opus scores matching beside sol with this Claude configuration (decided 2026-10-31).
     parser.add_argument("--second-opinion-claude-config", type=Path)
     # The user's own Codex home (an external disk, 2026-12-09); Computer Use fills run
@@ -785,9 +770,6 @@ def main() -> int:
     if preparation_only and args.worker_root is not None:
         print(json.dumps({"status": "error", "code": "worker-mode-required"}), flush=True)
         return 2
-    if (args.codex_assist or args.automatic_takeover) and (preparation_only or legacy):
-        print(json.dumps({"status": "error", "code": "single-flow-required"}), flush=True)
-        return 2
     try:
         synthetic_root = (
             args.synthetic_preparation
@@ -806,8 +788,6 @@ def main() -> int:
                     args.flow_root,
                     args.handoff_root,
                     args.codex_executable,
-                    args.codex_assist,
-                    args.automatic_takeover,
                     args.information_library_root,
                     args.application_processed_label is not None,
                 )
@@ -854,7 +834,6 @@ def main() -> int:
         if args.codex_home is not None:
             os.environ["CODEX_HOME"] = str(args.codex_home)
             codex_home = args.codex_home.parent / ".tomorrowstar-codex-home"
-        codex_home_usable = False
         if synthetic_root is None:
             # Long write-lock holds are logged privately; the Worker inherits this.
             os.environ.setdefault(
@@ -864,7 +843,6 @@ def main() -> int:
             try:
                 codex_home.mkdir(mode=0o700, parents=True, exist_ok=True)
                 validate_codex_home(codex_home)
-                codex_home_usable = True
             except (OSError, CodexCLIError):
                 pass
         intake_factory = (
@@ -905,46 +883,8 @@ def main() -> int:
 
         # LinkedIn jobs resolve to employer pages with the login saved by 登录领英.
         configure_listing_links(worker_root)
-        takeover = args.codex_assist or args.automatic_takeover
-        # MC-22: automatic takeover that is on but cannot be configured says why on the job.
-        takeover_unavailable_reason = None
-        if args.automatic_takeover and args.takeover_executor != "codex":
-            takeover = False
-            takeover_unavailable_reason = f"暂不支持的接管执行者：{args.takeover_executor[:40]}"
-        elif takeover and executable is None:
-            takeover_unavailable_reason = "找不到 Codex 命令行"
-        elif takeover and not codex_home_usable:
-            takeover_unavailable_reason = f"Codex 专用目录不可用（{codex_home}）"
-        elif takeover:
-            # Without sign-in the takeover is not configured; model calls check on each use.
-            try:
-                require_codex_sign_in(executable, codex_home)
-            except CodexCLIError:
-                codex_home_usable = False
-                takeover_unavailable_reason = (
-                    "Codex 专用目录未登录；请运行 "
-                    f"env -u CODEX_HOME HOME='{codex_home}' '{executable}' login"
-                )
-            except (OSError, subprocess.SubprocessError):
-                codex_home_usable = False
-                takeover_unavailable_reason = "无法核对 Codex 登录状态"
-        native_policy = (
-            reviewed_native_assistance_policy()
-            if args.automatic_takeover and takeover_unavailable_reason is None
-            else None
-        )
-        assist_config = (
-            {
-                "executable": executable,
-                "runtime": str(worker_root / "codex-assist"),
-                "home": str(codex_home),
-            }
-            | ({"native_assistance_policy": native_policy} if native_policy else {})
-            if takeover and takeover_unavailable_reason is None
-            else None
-        )
-        if not args.automatic_takeover:
-            takeover_unavailable_reason = None
+        # 2026-12-14: native takeover is removed; Computer Use fills since 2026-11-08
+        # (docs/adr/0001-remove-native-takeover.md).
         synthetic_latex_base = None
         if args.synthetic_mail:
             from career_evidence_graph.application_prism import source_snapshot
@@ -963,13 +903,6 @@ def main() -> int:
             if args.codex_handoff
             else None,
             worker_root=worker_root,
-            **({"worker_codex_assist_config": assist_config} if assist_config else {}),
-            **({"worker_native_assistance_policy": native_policy} if native_policy else {}),
-            **(
-                {"takeover_unavailable_reason": takeover_unavailable_reason}
-                if takeover_unavailable_reason
-                else {}
-            ),
             flow_root=None
             if legacy
             else (

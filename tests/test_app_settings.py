@@ -36,7 +36,6 @@ def test_defaults_read_from_the_existing_files(settings):
     assert snapshot["target_companies"]["value"] == []
     assert snapshot["mail_and_flow"]["value"] == {
         "application_processed_label": "",
-        "automatic_takeover": True,
         "match_second_opinion_claude_config": "~/.claude-synthetic",
     }
 
@@ -65,7 +64,6 @@ def test_mail_and_flow_keep_other_portal_keys_and_ask_for_a_restart(settings, tm
         {
             "mail_and_flow": {
                 "application_processed_label": " Jobs/Done ",
-                "automatic_takeover": False,
                 "match_second_opinion_claude_config": "",
             }
         }
@@ -73,9 +71,9 @@ def test_mail_and_flow_keep_other_portal_keys_and_ask_for_a_restart(settings, tm
     assert result["restart_required"] is True
     portal = json.loads((tmp_path / "portal.json").read_text())
     assert portal["applications"] == "/synthetic/applications"
-    assert portal["takeover_executor"] == "codex"
     assert portal["application_processed_label"] == "Jobs/Done"
-    assert portal["automatic_takeover"] is False
+    # 2026-12-14: native takeover is removed; its old saved switches are dropped.
+    assert "automatic_takeover" not in portal and "takeover_executor" not in portal
     assert "match_second_opinion_claude_config" not in portal
 
 
