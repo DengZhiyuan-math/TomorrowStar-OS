@@ -122,15 +122,18 @@ def test_a_model_disagreement_asks_only_when_the_tiers_differ():
 
 
 def test_each_score_decision_names_its_reason():
+    from career_evidence_graph.application_match_scoring import ScoreDecision as D
     from career_evidence_graph.application_match_scoring import score_decision
 
     def models(primary, second):
         return {"needs_review": True, "primary": {"upper": primary}, "second": {"upper": second}}
 
-    assert score_decision({"upper": 90}, german=True) == ("skip", "german_required")
-    assert score_decision({"upper": 90}, reach=50) == ("skip", "experience_shortfall")
-    assert score_decision({"upper": 10}) == ("skip", "low_match_score")
-    assert score_decision(None) == ("approve", "missing_score")
-    assert score_decision({"upper": 72}, models=models(65, 80)) == ("approve", "model_disagreement")
-    assert score_decision({"upper": 80}) == ("manual", "high_match")
-    assert score_decision({"upper": 50}) == ("auto", None)
+    assert score_decision({"upper": 90}, german=True) == D("skip", "german_required")
+    assert score_decision({"upper": 90}, reach=50) == D("skip", "experience_shortfall")
+    assert score_decision({"upper": 10}) == D("skip", "low_match_score")
+    assert score_decision(None) == D("approve", "missing_score")
+    assert score_decision({"upper": 72}, models=models(65, 80)) == D(
+        "approve", "model_disagreement"
+    )
+    assert score_decision({"upper": 80}) == D("manual", "high_match")
+    assert score_decision({"upper": 50}) == D("auto", None)

@@ -9,8 +9,8 @@ import math
 import re
 import unicodedata
 from copy import deepcopy
+from dataclasses import dataclass
 from fractions import Fraction
-from typing import NamedTuple
 
 from .career_portal_data import PortalDataError
 
@@ -422,7 +422,8 @@ def experience_reach(analysis, requirements):
     return score["upper"]
 
 
-class ScoreDecision(NamedTuple):
+@dataclass(frozen=True)
+class ScoreDecision:
     """A job's score tier and why: ``reason`` is ``german_required``,
     ``experience_shortfall``, ``low_match_score``, ``missing_score``,
     ``model_disagreement``, ``high_match`` or None (proceeds automatically)."""
