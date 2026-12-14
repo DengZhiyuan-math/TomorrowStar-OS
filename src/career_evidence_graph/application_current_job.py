@@ -413,7 +413,7 @@ _DECIDED_LEAVES = frozenset(
 
 
 def _band(item):
-    """The match band; 55 and 75 are APP-06's routing lines, 40 splits the rest."""
+    """The portal's fixed match bands (75, 55, 40); not the Settings score lines."""
     upper = (item.get("score") or {}).get("upper")
     if isinstance(upper, bool) or not isinstance(upper, int | float):
         return None

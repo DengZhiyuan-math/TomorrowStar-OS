@@ -358,13 +358,20 @@ def test_a_job_tiered_for_approval_by_an_older_rule_is_tiered_again(queue_enviro
     tiers = ["approve"]
     monkeypatch.setattr(
         application_pipeline,
-        "score_tier",
-        lambda score, needs_review=False, **_: tiers.pop(0) if tiers else "auto",
+        "score_decision",
+        lambda score, needs_review=False, **_: decision(tiers.pop(0) if tiers else "auto"),
     )
     pipeline.start(request_id="retier")
     current = drive(pipeline, "filling")
     assert current.get("wait_reason") != "score_approval"
     assert all(row.get("score_tier") != "approve" for row in current["items"])
+
+
+def decision(tier):
+    from career_evidence_graph.application_match_scoring import ScoreDecision
+
+    reasons = {"skip": "low_match_score", "manual": "high_match", "approve": "model_disagreement"}
+    return ScoreDecision(tier, reasons.get(tier))
 
 
 def test_low_score_is_skipped_and_a_middle_score_waits_for_one_continue(
@@ -378,8 +385,8 @@ def test_low_score_is_skipped_and_a_middle_score_waits_for_one_continue(
     tiers = ["skip"]
     monkeypatch.setattr(
         application_pipeline,
-        "score_tier",
-        lambda score, needs_review=False, **_: tiers.pop(0) if tiers else "approve",
+        "score_decision",
+        lambda score, needs_review=False, **_: decision(tiers.pop(0) if tiers else "approve"),
     )
     pipeline.start(request_id="tiers")
     waiting = drive(pipeline, "needs_input")
@@ -387,6 +394,8 @@ def test_low_score_is_skipped_and_a_middle_score_waits_for_one_continue(
     assert [row["reason"] for row in skipped] == ["low_match_score"]
     assert skipped[0]["retained_status"] == "matched"
     assert waiting["wait_reason"] == "score_approval"
+    # 2026-12-14: the message names the real reason, not the retired 55–75 band.
+    assert waiting["notification"]["message"].startswith("两个评分模型给的分数落在不同档位")
     assert not any(call[0] == "resume" for call in flow.calls)
     pipeline.continue_current(request_id="approve-score")
     drive(pipeline, "filling")
@@ -553,8 +562,8 @@ def test_a_high_value_job_waits_for_the_resume_plan_and_feedback_plans_again(
     tiers = ["manual"]
     monkeypatch.setattr(
         application_pipeline,
-        "score_tier",
-        lambda score, needs_review=False, **_: tiers.pop(0) if tiers else "auto",
+        "score_decision",
+        lambda score, needs_review=False, **_: decision(tiers.pop(0) if tiers else "auto"),
     )
     plans, feedback, attempts, pending, selected = {}, [], [], set(), set()
     original = flow.start
@@ -725,8 +734,8 @@ def test_a_high_value_job_waits_for_its_bullets_and_revises_one_experience(
     tiers = ["manual"]
     monkeypatch.setattr(
         application_pipeline,
-        "score_tier",
-        lambda score, needs_review=False, **_: tiers.pop(0) if tiers else "auto",
+        "score_decision",
+        lambda score, needs_review=False, **_: decision(tiers.pop(0) if tiers else "auto"),
     )
     plan = {"assignments": [{"experience_id": "exp-a"}, {"experience_id": "exp-b"}]}
     bullets = {

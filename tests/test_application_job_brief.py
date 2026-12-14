@@ -871,19 +871,19 @@ def test_experience_shortfall_rows_leave_the_score_and_an_empty_group_its_weight
 
 
 def test_well_short_experience_skips_unless_the_rest_reaches_80(tmp_path, application, output):
-    from career_evidence_graph.application_match_scoring import experience_reach, score_tier
+    from career_evidence_graph.application_match_scoring import experience_reach, score_decision
 
     rows = _experience_rows(tmp_path, application, output, ("partial", 40))
     score = calculate_framework_score(rows)
     reach = experience_reach({"requirements": rows}, rows)
     assert (score["upper"], reach) == pytest.approx((6.00, 18.34), abs=0.01)
-    assert score_tier(score, reach=reach) == "skip"
+    assert score_decision(score, reach=reach).tier == "skip"
     rows[0].update(judgment="supported", fit_score=75)
     reach = experience_reach({"requirements": rows}, rows)
     assert reach == 100
     # The gated score still counts the shortfall; the experience rule decides alone.
     assert calculate_framework_score(rows)["upper"] < 15
-    assert score_tier(calculate_framework_score(rows), reach=reach) == "auto"
+    assert score_decision(calculate_framework_score(rows), reach=reach).tier == "auto"
 
 
 def test_the_second_model_alone_can_mark_an_experience_shortfall(tmp_path, application, output):
@@ -898,19 +898,22 @@ def test_the_second_model_alone_can_mark_an_experience_shortfall(tmp_path, appli
 
 
 def test_required_german_the_user_lacks_skips_whatever_the_score(tmp_path, application, output):
-    from career_evidence_graph.application_match_scoring import german_required_unmet, score_tier
+    from career_evidence_graph.application_match_scoring import (
+        german_required_unmet,
+        score_decision,
+    )
 
     rows = _experience_rows(tmp_path, application, output, ("supported", 100))
     del rows[1]["experience_shortfall"]
     rows[1]["judgment"] = "supported"
     score = calculate_framework_score(rows)
     assert not german_required_unmet({}, rows)
-    assert score_tier(score) != "skip"
+    assert score_decision(score).tier != "skip"
     second = [{"judgment": row["judgment"], "fit_score": row.get("fit_score")} for row in rows]
     second[1]["german_required_unmet"] = True
     analysis = {"second_opinion": {"status": "complete", "requirements": second}}
     assert german_required_unmet(analysis, rows)
-    assert score_tier(score, german=True) == "skip"
+    assert score_decision(score, german=True).tier == "skip"
 
 
 def test_a_requirement_repeated_in_a_later_plain_group_stays_in_the_first(

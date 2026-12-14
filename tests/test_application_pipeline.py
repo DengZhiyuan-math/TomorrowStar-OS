@@ -1120,11 +1120,11 @@ def test_an_unmet_hard_condition_is_skipped_without_asking(environment):
     ],
 )
 def test_score_tiers_lean_toward_the_user_near_each_line(upper, review, tier):
-    from career_evidence_graph.application_match_scoring import score_tier
+    from career_evidence_graph.application_match_scoring import score_decision
 
     # Decided 2026-10-31: lines at 20/60/80 with a 5-point margin toward more involvement.
     score = {"lower": upper - 5, "upper": upper, "coverage": 95, "eligibility": "not_specified"}
-    assert score_tier(score, needs_review=review) == tier
+    assert score_decision(score, needs_review=review).tier == tier
 
 
 @pytest.mark.parametrize(

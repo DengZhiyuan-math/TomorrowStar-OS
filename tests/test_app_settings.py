@@ -5,7 +5,7 @@ import json
 import pytest
 
 from career_evidence_graph.application_computer_use import preferred_executor
-from career_evidence_graph.application_match_scoring import score_tier
+from career_evidence_graph.application_match_scoring import score_decision
 from career_evidence_graph.application_settings import Settings, score_thresholds
 from career_evidence_graph.career_portal_data import PortalDataError
 
@@ -55,9 +55,9 @@ def test_each_section_is_saved_where_its_reader_looks(settings, tmp_path):
     saved = json.loads((tmp_path / "flow/target-companies.json").read_text())
     assert saved == {"companies": ["Mistral", "Synthetic AG"]}
     lines = score_thresholds(tmp_path / "flow")
-    assert score_tier({"upper": 25}, thresholds=lines) == "skip"
-    assert score_tier({"upper": 50}, thresholds=lines) == "auto"
-    assert score_tier({"upper": 80}, thresholds=lines) == "manual"
+    assert score_decision({"upper": 25}, thresholds=lines).tier == "skip"
+    assert score_decision({"upper": 50}, thresholds=lines).tier == "auto"
+    assert score_decision({"upper": 80}, thresholds=lines).tier == "manual"
 
 
 def test_mail_and_flow_keep_other_portal_keys_and_ask_for_a_restart(settings, tmp_path):
@@ -105,17 +105,32 @@ def test_a_section_without_its_file_is_unavailable(tmp_path):
 
 
 def test_without_saved_lines_the_tiers_are_unchanged():
-    assert score_tier({"upper": 14.9}) == "skip"
-    assert score_tier({"upper": 15}) == "auto"
-    assert score_tier({"upper": 75}) == "manual"
-    assert score_tier({"upper": 50}, needs_review=True) == "approve"
+    assert score_decision({"upper": 14.9}).tier == "skip"
+    assert score_decision({"upper": 15}).tier == "auto"
+    assert score_decision({"upper": 75}).tier == "manual"
+    assert score_decision({"upper": 50}, needs_review=True).tier == "approve"
 
 
 def test_a_model_disagreement_asks_only_when_the_tiers_differ():
-    from career_evidence_graph.application_match_scoring import score_tier
+    from career_evidence_graph.application_match_scoring import score_decision
 
     def models(first, second):
         return {"needs_review": True, "primary": {"upper": first}, "second": {"upper": second}}
 
-    assert score_tier({"upper": 50}, models=models(40, 60)) == "auto"
-    assert score_tier({"upper": 72}, models=models(65, 80)) == "approve"
+    assert score_decision({"upper": 50}, models=models(40, 60)).tier == "auto"
+    assert score_decision({"upper": 72}, models=models(65, 80)).tier == "approve"
+
+
+def test_each_score_decision_names_its_reason():
+    from career_evidence_graph.application_match_scoring import score_decision
+
+    def models(primary, second):
+        return {"needs_review": True, "primary": {"upper": primary}, "second": {"upper": second}}
+
+    assert score_decision({"upper": 90}, german=True) == ("skip", "german_required")
+    assert score_decision({"upper": 90}, reach=50) == ("skip", "experience_shortfall")
+    assert score_decision({"upper": 10}) == ("skip", "low_match_score")
+    assert score_decision(None) == ("approve", "missing_score")
+    assert score_decision({"upper": 72}, models=models(65, 80)) == ("approve", "model_disagreement")
+    assert score_decision({"upper": 80}) == ("manual", "high_match")
+    assert score_decision({"upper": 50}) == ("auto", None)

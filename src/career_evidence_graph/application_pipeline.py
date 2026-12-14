@@ -30,12 +30,11 @@ from .application_flow import pipeline_http_entry, writing_stop
 from .application_input_binding import job_input_revision
 from .application_match_refresh import match_refresh_running, require_no_other_match_refresh
 from .application_match_scoring import (
-    EXPERIENCE_REACH_FLOOR,
     calculate_match_score,
     combined_score,
     experience_reach,
     german_required_unmet,
-    score_tier,
+    score_decision,
 )
 from .application_settings import score_thresholds
 from .career_portal_data import PortalDataError
@@ -154,6 +153,8 @@ HIGH_SALARY_CHF = 200_000
 # 2026-11-30 (user decision, DBS VP at 40 points): high pay alone stops a job only
 # when its match score's upper bound reaches this line.
 HIGH_SALARY_MIN_SCORE = 55
+# The reasons a score decision skips a job (ScoreDecision).
+_SKIP_REASONS = frozenset({"german_required", "experience_shortfall", "low_match_score"})
 
 
 def _plan_key(plan):
@@ -2192,11 +2193,23 @@ class ApplicationPipeline:
         state.pop("wording_review", None)
         self._continue_author(state, payload["request_id"])
 
+    def _score_reason(self, item):
+        """The reason of a job scored before reasons were saved, from its saved facts."""
+        return score_decision(
+            item.get("score"),
+            thresholds=score_thresholds(self.flow.root),
+            reach=item.get("experience_reach"),
+            german=bool(item.get("german_required")),
+        ).reason
+
+    def _high_match_reason(self):
+        return f"匹配分达到 {score_thresholds(self.flow.root)['manual_from']} 以上"
+
     def _precision_reasons(self, item, tier):
         """Why this job's résumé plan waits for the user; None while salary is pending."""
         reasons = ["你要求调整选材"] if item.get("precision_requested") else []
         if tier == "manual":
-            reasons.append("匹配分达到 75 以上")
+            reasons.append(self._high_match_reason())
         if self._target_job(item):
             reasons.append("目标公司")
         if reasons:
@@ -3397,33 +3410,28 @@ class ApplicationPipeline:
                     reach = experience_reach(analysis, analysis["requirements"])
                     german = german_required_unmet(analysis, analysis["requirements"])
                     item.update(experience_reach=reach, german_required=german)
-                    tier = item["score_tier"] = score_tier(
+                    decision = score_decision(
                         score,
                         models=models,
                         thresholds=score_thresholds(self.flow.root),
                         reach=reach,
                         german=german,
                     )
+                    tier = item["score_tier"] = decision.tier
+                    item["score_reason"] = decision.reason
                 except (OSError, PortalDataError, KeyError, TypeError, ValueError):
                     pass
             if tier == "skip" and not decided:
-                reach = item.get("experience_reach")
-                item["reason"] = (
-                    "german_required"
-                    if item.get("german_required")
-                    else "experience_shortfall"
-                    if reach is not None and reach < EXPERIENCE_REACH_FLOOR
-                    else "low_match_score"
-                )
+                why = item.get("score_reason") or self._score_reason(item)
+                item["reason"] = why if why in _SKIP_REASONS else "low_match_score"
                 self._drop_current(state, item, "low-score:" + item["task_id"], item["task_id"])
                 return
             if tier == "approve" and not decided:
                 state.update(active_task_id=item["task_id"], wait_reason="score_approval")
-                upper = (item.get("score") or {}).get("upper")
                 why = (
-                    "匹配分在 55–75 之间"
-                    if upper is not None and 55 <= upper < 75
-                    else "两个评分模型给的分数相差较大"
+                    "匹配分没有算出来"
+                    if (item.get("score") or {}).get("upper") is None
+                    else "两个评分模型给的分数落在不同档位"
                 )
                 self._stop(
                     state,
@@ -3435,7 +3443,7 @@ class ApplicationPipeline:
             if tier == "manual" and item.get("application_route") != "manual":
                 item.update(
                     application_route="manual",
-                    route_reasons=[*item.get("route_reasons", []), "匹配分达到 75 以上"],
+                    route_reasons=[*item.get("route_reasons", []), self._high_match_reason()],
                 )
             reasons = self._precision_reasons(item, tier)
             if reasons is None:
@@ -3514,16 +3522,18 @@ class ApplicationPipeline:
             item["score"] = score
             reach = experience_reach(analysis, analysis["requirements"])
             german = german_required_unmet(analysis, analysis["requirements"])
+            decision = score_decision(
+                score,
+                models=models,
+                thresholds=score_thresholds(self.flow.root),
+                reach=reach,
+                german=german,
+            )
             item.update(
                 experience_reach=reach,
                 german_required=german,
-                score_tier=score_tier(
-                    score,
-                    models=models,
-                    thresholds=score_thresholds(self.flow.root),
-                    reach=reach,
-                    german=german,
-                ),
+                score_tier=decision.tier,
+                score_reason=decision.reason,
                 score_analysis_id=task["analysis_id"],
             )
             eligibility = task_eligibility(task)

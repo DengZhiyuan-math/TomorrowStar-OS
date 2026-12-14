@@ -10,6 +10,7 @@ import re
 import unicodedata
 from copy import deepcopy
 from fractions import Fraction
+from typing import NamedTuple
 
 from .career_portal_data import PortalDataError
 
@@ -421,11 +422,20 @@ def experience_reach(analysis, requirements):
     return score["upper"]
 
 
+class ScoreDecision(NamedTuple):
+    """A job's score tier and why: ``reason`` is ``german_required``,
+    ``experience_shortfall``, ``low_match_score``, ``missing_score``,
+    ``model_disagreement``, ``high_match`` or None (proceeds automatically)."""
+
+    tier: str
+    reason: str | None
+
+
 # The upper bound of the score is read, so uncertainty leans toward the user. Below
 # skip_below a job is skipped, from manual_from on it is prepared for manual review,
 # and between them it proceeds automatically (2026-11-11: no approval band). The
 # lines default to 15 and 75; the 设置 page saves others (2026-11-16).
-def score_tier(
+def score_decision(
     score, *, needs_review=False, models=None, thresholds=None, reach=None, german=False
 ):
     if models and models.get("needs_review"):
@@ -435,7 +445,7 @@ def score_tier(
             needs_review
             or len(
                 {
-                    score_tier(models[key], thresholds=thresholds)
+                    score_decision(models[key], thresholds=thresholds).tier
                     for key in ("primary", "second")
                     if (models.get(key) or {}).get("upper") is not None
                 }
@@ -443,11 +453,11 @@ def score_tier(
             > 1
         )
     if german:
-        return "skip"
+        return ScoreDecision("skip", "german_required")
     if score is None or score.get("upper") is None:
-        return "approve"
+        return ScoreDecision("approve", "missing_score")
     if reach is not None and reach < EXPERIENCE_REACH_FLOOR:
-        return "skip"
+        return ScoreDecision("skip", "experience_shortfall")
     upper = score["upper"]
     lines = thresholds or {"skip_below": 15, "manual_from": 75}
     # A missing score or a model disagreement still asks.
@@ -463,5 +473,5 @@ def score_tier(
         # must not count the same shortfall a second time.
         tier = "auto"
     if needs_review and tier in {"auto", "skip"}:
-        tier = "approve"
-    return tier
+        return ScoreDecision("approve", "model_disagreement")
+    return ScoreDecision(tier, {"manual": "high_match", "skip": "low_match_score"}.get(tier))
