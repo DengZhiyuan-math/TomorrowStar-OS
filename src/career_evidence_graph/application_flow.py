@@ -360,9 +360,16 @@ def _preparation_progress(task, analysis):
             )
             if part.get("status") == "failed"
         )
-        message = f"{label}失败：" + (
-            part.get("error_message") or f"错误代码 {part.get('error_code') or '未记录'}"
-        )
+        why = part.get("error_message") or f"错误代码 {part.get('error_code') or '未记录'}"
+        message = f"{label}失败：{why}"
+        rerun = writing_stop(part) if part is resume else None
+        if (
+            rerun is not None
+            and rerun.on_continue == "rerun"
+            and (task.get("experience_handoff") or {}).get("status") != "adopted"
+        ):
+            # 2026-12-14: Continue reruns this writing, so the page says so.
+            message = f"简历写作中途停止：{why}。{rerun.message}"
     elif task.get("experience_handoff") and task["status"] == "needs_input":
         status, reason = "running", "codex_resume_required"
     elif any(
@@ -527,6 +534,7 @@ class WritingStop:
 
 
 _INPUT = "resume_author_input_required"
+_RERUN = "点继续会重新写简历，已有结果的写作调用直接复用。"
 WRITING_STOPS = {
     # 2026-11-28: Continue rewrites the stopped experience from its existing facts.
     "resume_author_material_required": WritingStop(
@@ -571,11 +579,11 @@ WRITING_STOPS = {
         "这是重点岗位：每段经历写进简历的条目已列出。可以逐段写意见让系统只重写这一段，"
         "或直接改文字后保存；都满意后点“确认表述并继续”，才生成简历并填写。",
     ),
-    "resume_latex_invalid": WritingStop("resume", "rerun"),
+    "resume_latex_invalid": WritingStop("resume", "rerun", message=_RERUN),
     # 2026-11-16 (Roche): an App restart stopped the writing.
-    "flow_interrupted": WritingStop("resume", "rerun"),
+    "flow_interrupted": WritingStop("resume", "rerun", message=_RERUN),
     # 2026-12-06 (Capstone): an unreadable draft checkpoint.
-    "resume_draft_invalid": WritingStop("resume", "rerun"),
+    "resume_draft_invalid": WritingStop("resume", "rerun", message=_RERUN),
     # The letter's writing call fails and continues exactly as a résumé author call.
     "letter_generation_failed": WritingStop(
         "letter",

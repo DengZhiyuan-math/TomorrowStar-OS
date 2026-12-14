@@ -69,3 +69,32 @@ def test_every_resume_stop_may_restart_its_unadopted_handoff():
         "resume_plan_review_required",
         "resume_wording_review_required",
     }
+
+
+def test_a_rerun_stop_tells_the_user_continue_rewrites():
+    from career_evidence_graph.application_flow import _preparation_progress
+
+    task = {
+        "id": "t",
+        "revision": 1,
+        "status": "failed",
+        "stages": {
+            "resume": {
+                "status": "failed",
+                "error_code": "flow_interrupted",
+                "error_message": "App 重启打断了写作",
+            }
+        },
+    }
+    progress = _preparation_progress(task, {"status": "ready"})
+    assert (progress["status"], progress["wait_reason"]) == ("failed", "material_result_unknown")
+    assert progress["message"].startswith(
+        "简历写作中途停止：App 重启打断了写作。点继续会重新写简历"
+    )
+
+    # An adopted handoff is not rerun by Continue, so the plain failure stays.
+    task["experience_handoff"] = {"status": "adopted"}
+    assert (
+        _preparation_progress(task, {"status": "ready"})["message"]
+        == "简历写作失败：App 重启打断了写作"
+    )
