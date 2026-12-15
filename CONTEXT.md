@@ -206,6 +206,13 @@ rewrite the stopped experience, rerun the stage, return to review, or nothing (a
 failure).
 _Avoid_: Author failure, resume failure, writing error
 
+**Résumé Review (简历审核)**:
+A high-value job's résumé waiting for the user twice: at the plan (evidence, chosen
+experiences and points), then at the drafted bullets, one experience at a time. The
+Pipeline decides whether a job needs it and why (high match, target company, high pay,
+or the user's request); a confirmed plan is not asked again unless its experiences change.
+_Avoid_: Precision selection, plan approval, wording review
+
 **Job Recommendation (岗位推荐)**:
 A mail- or page-sourced lead to a possible job opportunity. Its presence does not establish
 that the original JD is complete, the opening is current, or the user is qualified.
