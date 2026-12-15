@@ -127,7 +127,7 @@ def test_unstarted_control_reference_cannot_control_a_new_run(single_worker):
 
 @pytest.mark.parametrize(
     "operation",
-    ["prepare", "cancel", "library", "skip-current", "select-current", "claim-assistance"],
+    ["prepare", "cancel", "library", "skip-current", "select-current"],
 )
 def test_execution_control_cannot_change_batch_selection_or_authority(single_worker, operation):
     service, item, _checks, _launches = single_worker

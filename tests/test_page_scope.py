@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from career_evidence_graph.application_page_scope import PAGE_SCOPE, PageScope
-from career_evidence_graph.application_takeover_budget import DEFAULT_BUDGET
+from career_evidence_graph.application_page_scope import PAGE_SCOPE, SCOPE_WINDOW, PageScope
 
 # Batch-0 baseline: a page read P95 2.02 s, but the observation was 7.2-7.4 s old
 # when checked; 10 of 24 real `assistance_binding_changed` were that age alone.
@@ -18,8 +17,8 @@ def observed(at, *, run="run-1"):
     return state, job
 
 
-def test_window_comes_from_the_budget():
-    assert PAGE_SCOPE.window == DEFAULT_BUDGET.scope_window == 14.0
+def test_default_window():
+    assert PAGE_SCOPE.window == SCOPE_WINDOW == 14.0
 
 
 @pytest.mark.parametrize("window", [6.0, 15.0])

@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import time
-from copy import deepcopy
 from urllib.parse import urlsplit
 
 from .application_automation import _job_identity
@@ -396,85 +395,6 @@ class DraftSession:
             and not self._attachment_conflicts(path, attachment["id"], material["sha256"])
         )
 
-    def native_material_verified(self, intent, question, material):
-        """Prove this active native attempt's own draft responses, never historical files."""
-        if not all(isinstance(value, dict) for value in (intent, question, material)):
-            return False
-        active = self.active or {}
-        proof = active.get("native_proof") or {}
-        native = intent.get("native_material")
-        if not isinstance(native, dict) or not isinstance(native.get("resolution"), dict):
-            return False
-        manifest = native["resolution"]
-        remote_field = self.fields.get(question.get("draft_path"), {}).get("field", {})
-        if (
-            not proof
-            or proof["failed"]
-            or self.failed
-            or not self.done
-            or not isinstance(native, dict)
-            or native.get("protocol") != "fixed-material/v1"
-            or not {
-                "request_id",
-                "handoff_id",
-                "call_id",
-                "arguments_digest",
-                "generation",
-                "sequence",
-                "assistance_ref_digest",
-            }
-            <= set(native)
-            or not isinstance(intent.get("attempt_id"), str)
-            or re.fullmatch(r"[a-f0-9]{32}", intent["attempt_id"]) is None
-            or proof["intent"] != intent
-            or active.get("intent") != intent
-            or proof["question"]
-            != {key: question.get(key) for key in ("id", "draft_path", "question", "type")}
-            or intent.get("field_id") != question.get("id")
-            or intent.get("draft_path") != question.get("draft_path")
-            or active.get("path") != question.get("draft_path")
-            or proof["form"]
-            != ((self.form or {}).get("id"), (self.form or {}).get("sourceFormDefinitionId"))
-            or proof["remote_field"]
-            != {key: remote_field[key] for key in ("path", "title", "type") if key in remote_field}
-            or material.get("id") != intent.get("material_id")
-            or material.get("sha256") != intent.get("sha256")
-            or manifest.get("sha256") != intent.get("sha256")
-            or proof["material"] != {key: material.get(key) for key in ("id", "sha256", "filename")}
-            or proof["material"]
-            != {key: active.get("material", {}).get(key) for key in ("id", "sha256", "filename")}
-        ):
-            return False
-        requests = list(proof["requests"].values())
-        required = ["handle", "upload", "link"] if question["type"] == "file" else ["save"]
-        if [record["kind"] for record in requests] != required or not all(
-            record["verified"] for record in requests
-        ):
-            return False
-        if question["type"] == "file":
-            return bool(
-                intent.get("action") == "upload"
-                and manifest.get("kind") == "file"
-                and manifest.get("size_bytes") == active["expected"]
-                and material.get("filename") == intent.get("filename") == manifest.get("filename")
-                and self.handle
-                and self.uploaded
-                and self.linked
-                and self.files.get(active["path"], {}).get("handle") == self.handle["handle"]
-                and self.file_verified(question, material)
-            )
-        expected = active.get("expected")
-        return bool(
-            intent.get("action") == "fill"
-            and question["type"] in {"text", "textarea"}
-            and manifest.get("kind") == "text"
-            and isinstance(expected, str)
-            and expected == intent.get("expected_value")
-            and hashlib.sha256(expected.encode()).hexdigest() == manifest.get("sha256")
-            and len(expected.encode()) == manifest.get("size_bytes")
-            and self.saved(question, expected)
-        )
-
     def begin(self, question: dict, expected, intent: dict, *, material=None):
         path = question.get("draft_path")
         entry = self.fields.get(path)
@@ -494,24 +414,6 @@ class DraftSession:
         }
         self.done = False
         self.sent.clear()
-        if (intent.get("native_material") or {}).get("protocol") == "fixed-material/v1":
-            self.active["native_proof"] = {
-                "intent": deepcopy(intent),
-                "question": {
-                    key: question.get(key) for key in ("id", "draft_path", "question", "type")
-                },
-                "material": {
-                    key: self.active["material"].get(key) for key in ("id", "sha256", "filename")
-                },
-                "form": (self.form["id"], self.form["sourceFormDefinitionId"]),
-                "remote_field": {
-                    key: deepcopy(entry["field"][key])
-                    for key in ("path", "title", "type")
-                    if key in entry["field"]
-                },
-                "requests": {},
-                "failed": False,
-            }
         if question["type"] == "file":
             self.handle, self.uploaded, self.linked = None, False, False
 
@@ -619,46 +521,17 @@ class DraftSession:
         return self._permit(request, kind, expected) if kind else False
 
     def _permit(self, request, kind, expected):
-        proof = (self.active or {}).get("native_proof")
         if kind in self.sent:
-            if proof is not None:
-                proof["failed"] = True
-            return False
-        if proof is not None and proof["intent"] != self.active["intent"]:
-            proof["failed"] = True
             return False
         self.sent.add(kind)
         self.pending[request] = (kind, expected)
-        if proof is not None:
-            proof["requests"][request] = {"kind": kind, "verified": False}
         return True
 
     def response(self, response):
         pending = self.pending.get(response.request)
         if pending is None:
             return
-        proof = (self.active or {}).get("native_proof")
-        record = (proof or {}).get("requests", {}).get(response.request)
-        if (
-            proof is not None
-            and pending[0] in {"save", "handle", "upload", "link"}
-            and (record is None or proof["intent"] != self.active["intent"])
-        ):
-            proof["failed"] = True
-            raise ValueError("draft response belongs to another material attempt")
-        try:
-            self._response(response)
-        except Exception:
-            if proof is not None:
-                proof["failed"] = True
-            raise
-        if record is not None and response.request not in self.pending:
-            if (self.active or {}).get("native_proof") is not proof or proof[
-                "intent"
-            ] != self.active["intent"]:
-                proof["failed"] = True
-                raise ValueError("active material attempt changed during response")
-            record["verified"] = True
+        self._response(response)
 
     def _response(self, response):
         pending = self.pending.get(response.request)

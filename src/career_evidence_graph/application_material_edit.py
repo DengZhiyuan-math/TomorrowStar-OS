@@ -39,11 +39,7 @@ def read_material_pdf(flow, worker, binding, task_id, material_id):
 
 
 def _edit_target(flow, worker, binding, task_id, revision=None):
-    from .application_worker import (
-        assistance_stop_pending,
-        manual_submission_unresolved,
-        unresolved_write_failure,
-    )
+    from .application_worker import manual_submission_unresolved, unresolved_write_failure
 
     if flow.preparation_only or worker is None or worker._backend_closed:
         raise PortalDataError("flow_worker_unavailable", "附稿编辑暂不可用，请保留原稿。", 409)
@@ -62,7 +58,6 @@ def _edit_target(flow, worker, binding, task_id, revision=None):
         or job.get("handed_off")
         or job.get("manual_submission")
         or manual_submission_unresolved(job)
-        or assistance_stop_pending(job)
         or any(unresolved_write_failure(row, job, state) for row in job.get("observations", []))
         or precision.get("status") != "ready"
         or precision.get("task_id") != task_id

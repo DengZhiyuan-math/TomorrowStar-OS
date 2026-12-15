@@ -8,7 +8,6 @@ from career_evidence_graph._vendor import job_apply_store as helper
 from career_evidence_graph.career_portal_data import PortalDataError
 from career_evidence_graph.application_worker import (
     ROUTINE_OBSERVATION_WINDOW,
-    compact_native_runs,
     compact_observations,
     diagnostic_url,
     pack_source_sets,
@@ -55,27 +54,6 @@ def test_routine_rows_keep_a_recent_window_with_counts_and_every_stop():
     again = json.loads(json.dumps(job))
     compact_observations(again)
     assert again == job
-
-
-def test_retired_native_runs_store_each_call_once_without_losing_a_receipt():
-    first = {"call_id": "a", "tool": "browser_click", "status": "dispatched"}
-    done = {**first, "status": "completed"}
-    second = {"call_id": "b", "tool": "browser_type", "status": "completed"}
-    receipts = [{"calls": [first]}, {"calls": [done]}, {"calls": [done, second], "revoked": True}]
-    run = {
-        "request_id": "run",
-        "phase": "stopped",
-        "events": [{"phase": "granted", "receipt": r, "at": i} for i, r in enumerate(receipts)],
-    }
-
-    (compacted,) = compact_native_runs([run])
-
-    assert compacted["calls"] == [first, done, second]
-    for event, receipt in zip(compacted["events"], receipts, strict=True):
-        rebuilt = {k: v for k, v in event["receipt"].items() if k != "call_refs"}
-        rebuilt["calls"] = [compacted["calls"][i] for i in event["receipt"]["call_refs"]]
-        assert rebuilt == receipt
-    assert compact_native_runs([compacted]) == [compacted]
 
 
 def test_save_compacts_the_record_and_reports_a_liveness_only_change(tmp_path, monkeypatch):
@@ -174,9 +152,7 @@ def test_an_unchanged_checkpoint_is_not_parsed_again_and_each_load_is_a_copy(tmp
     assert reads.count("worker state") == 2
 
 
-def test_an_execution_reference_reads_the_shared_checkpoint_without_a_copy(
-    tmp_path, monkeypatch
-):
+def test_an_execution_reference_reads_the_shared_checkpoint_without_a_copy(tmp_path, monkeypatch):
     # 2026-11-06: the page poll copied the whole checkpoint once per bound task.
     service = setup_service(tmp_path, monkeypatch)
     start_run(service.store)
@@ -243,7 +219,7 @@ def test_source_sets_are_stored_once_beside_the_checkpoint_and_verified(tmp_path
 
 
 def test_old_audit_history_moves_to_the_archive_and_the_newest_rows_stay(tmp_path, monkeypatch):
-    from career_evidence_graph.application_worker import HISTORY_KEPT, REOPEN_RUNS_KEPT, RUN_ARCHIVE
+    from career_evidence_graph.application_worker import HISTORY_KEPT, RUN_ARCHIVE
 
     service = setup_service(tmp_path, monkeypatch)
     start_run(service.store)
@@ -251,16 +227,6 @@ def test_old_audit_history_moves_to_the_archive_and_the_newest_rows_stay(tmp_pat
     state["runtime_history"] = [{"id": f"run-{i}"} for i in range(HISTORY_KEPT + 10)]
     job = state["jobs"][0]
     job["submission_observation_history"] = [{"at": i} for i in range(HISTORY_KEPT + 4)]
-    runs = [{"handoff_id": "h", "phase": "stopped", "events": []}]
-    job["observations"] = [
-        {
-            "action": "page_reopen_requested",
-            "request_id": f"reopen-{i}",
-            "at": i,
-            "retired_native_handoff_runs": runs,
-        }
-        for i in range(REOPEN_RUNS_KEPT + 3)
-    ]
     service.store.save(state)
     saved = service.store.load()
     assert [row["id"] for row in saved["runtime_history"]] == [
@@ -268,18 +234,12 @@ def test_old_audit_history_moves_to_the_archive_and_the_newest_rows_stay(tmp_pat
     ]
     kept = saved["jobs"][0]
     assert [row["at"] for row in kept["submission_observation_history"]][0] == 4
-    reopen = [row for row in kept["observations"] if row["action"] == "page_reopen_requested"]
-    assert len(reopen) == REOPEN_RUNS_KEPT + 3
-    assert [row["retired_native_handoff_runs_archived"] for row in reopen[:3]] == [1, 1, 1]
-    assert all(row["retired_native_handoff_runs"] == [] for row in reopen[:3])
-    assert all(row["retired_native_handoff_runs"] for row in reopen[3:])
     archived = [
         json.loads(line) for line in (service.store.root / RUN_ARCHIVE).read_text().splitlines()
     ]
     kinds = [row["kind"] for row in archived]
     assert kinds.count("runtime_history") == 10
     assert kinds.count("submission_observation_history") == 4
-    assert kinds.count("retired_native_handoff_runs") == 3
     # A second save moves nothing more.
     service.store.save(service.store.load())
     assert len((service.store.root / RUN_ARCHIVE).read_text().splitlines()) == len(archived)

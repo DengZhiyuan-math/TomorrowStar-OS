@@ -192,8 +192,6 @@ def open_runtime(
     worker_generic: bool = False,
     worker_cua: bool = False,
     worker_cua_click_route: str = "trusted",
-    worker_codex_assist_config: dict | None = None,
-    worker_native_assistance_policy: dict | None = None,
     worker_synthetic_browser_root: Path | None = None,
     package_resources: Path | None = None,
     native_host_identity=None,
@@ -227,10 +225,6 @@ def open_runtime(
         flow_legacy_roots = ()
     if worker_root is not None and handoff_root is not None:
         raise ValueError("Choose the Codex handoff or the experimental worker in separate servers.")
-    if worker_codex_assist_config is not None and (
-        worker_root is None or worker_synthetic_browser_root is not None
-    ):
-        raise ValueError("Codex metadata configuration requires its own worker runtime.")
     runtime = ApplicationRuntime()
     runtime.preparation_only = preparation_only
     try:
@@ -264,8 +258,6 @@ def open_runtime(
             worker_generic=worker_generic,
             worker_cua=worker_cua,
             worker_cua_click_route=worker_cua_click_route,
-            worker_codex_assist_config=worker_codex_assist_config,
-            worker_native_assistance_policy=worker_native_assistance_policy,
             worker_synthetic_browser_root=worker_synthetic_browser_root,
             package_resources=package_resources,
             native_host_identity=native_host_identity,
@@ -310,8 +302,6 @@ def _assemble(
     worker_generic,
     worker_cua,
     worker_cua_click_route,
-    worker_codex_assist_config,
-    worker_native_assistance_policy,
     worker_synthetic_browser_root,
     package_resources,
     native_host_identity,
@@ -358,16 +348,6 @@ def _assemble(
                 generic=worker_generic,
                 cua=worker_cua,
                 cua_click_route=worker_cua_click_route,
-                **(
-                    {"codex_assist_config": worker_codex_assist_config}
-                    if worker_codex_assist_config is not None
-                    else {}
-                ),
-                **(
-                    {"native_assistance_policy": worker_native_assistance_policy}
-                    if worker_native_assistance_policy is not None
-                    else {}
-                ),
                 **(
                     {"synthetic_browser_root": worker_synthetic_browser_root}
                     if worker_synthetic_browser_root is not None

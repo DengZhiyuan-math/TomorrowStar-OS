@@ -1,7 +1,7 @@
 """The original page's observation window: one freshness rule and one timestamp writer.
 
-A takeover may read or act on the original page only while the Worker's own
-observation of it is recent: the run's ``runtime.observed_at`` and the job's
+The original page counts as current only while the Worker's own observation of it
+is recent: the run's ``runtime.observed_at`` and the job's
 ``page_observation.at``. Every check reads them through `PageScope.current`, and
 every write goes through `PageScope.refresh`, which the page thread calls before and
 after each read that may take more than a second. A captured snapshot of the page
@@ -15,8 +15,9 @@ import math
 import time
 from dataclasses import dataclass
 
-from .application_takeover_budget import DEFAULT_BUDGET
-
+# How old the original-page observation may be. About twice the measured page age
+# (P95 7.21 s, 2026-11-02); a 6 s window revoked healthy pages (2026-11-05).
+SCOPE_WINDOW = 14.0
 # A refresh is due once an observation is this old; cheaper checks skip the save.
 REFRESH_AFTER = 1.0
 
@@ -42,9 +43,9 @@ def _age(now, at):
 
 @dataclass(frozen=True)
 class PageScope:
-    """How old the original-page observation may be; the window comes from the budget."""
+    """How old the original-page observation may be."""
 
-    window: float = DEFAULT_BUDGET.scope_window
+    window: float = SCOPE_WINDOW
 
     def current(self, state, job, now=None) -> ScopeCheck:
         """Whether the run and page observations are both recent, and which one is not."""
@@ -75,8 +76,8 @@ class PageScope:
         """The observations exist and are not from the future; they are only old.
 
         Such a scope may be renewed by the page thread after it re-read the same
-        original document itself (2026-11-04: a 6.6 s file admission outlasted the
-        6 s window and the next check revoked an unchanged takeover).
+        original document itself (2026-11-04: a 6.6 s file read outlasted the 6 s
+        window and the next check revoked an unchanged page).
         """
         return (
             not scope.valid

@@ -8,10 +8,7 @@ import time
 from copy import deepcopy
 from pathlib import Path
 
-from .application_worker import (
-    assistance_stop_pending,
-    manual_submission_unresolved,
-)
+from .application_worker import manual_submission_unresolved
 from .career_portal_data import PortalDataError
 from .validation.hashing import record_digest as digest
 
@@ -171,7 +168,6 @@ def _commit(pipeline, state, task, worker_state, job):
     """Journal all three exact local bindings before the first local adoption."""
     from ._vendor import job_apply_store as helper
     from .application_single_binding import valid_send_approval
-    from .application_worker import assistance_reference
 
     flow = pipeline.flow
     update = task["material_update"]
@@ -249,9 +245,7 @@ def _commit(pipeline, state, task, worker_state, job):
         "task_id": task["id"],
         "batch_id": worker_state["batch_id"],
         "application_id": job["application_id"],
-        "execution_claim": assistance_reference(job["assistance"])
-        if job.get("assistance")
-        else None,
+        "execution_claim": None,
         "worker_controller": worker_state.get("controller"),
         "worker_resume_serial": worker_state.get("resume_serial", 0),
         "old": binding(task),
@@ -322,7 +316,6 @@ def recover_commit(pipeline, state, path, *, resume_request_id=None):
         or not task.get("materials_confirmed")
         or job.get("manual_submission")
         or manual_submission_unresolved(job)
-        or assistance_stop_pending(job)
         or task.get("material_update", {}).get("id") != journal["id"]
         or job.get("material_update", {}).get("id") != journal["id"]
         or binding(task) not in (journal["old"], binding(journal["new"]))
