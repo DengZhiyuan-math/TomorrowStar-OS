@@ -11,9 +11,6 @@ import pytest
 from test_career_portal_http import _running_portal
 from test_runtime_assembly import roots as roots
 from test_single_application_worker import single_worker as single_worker
-from test_worker_assistance_return_service import returning as returning
-from test_worker_codex_assistance import retained_assistance_page as retained_assistance_page
-from test_worker_native_takeover import native_page as native_page
 
 from career_evidence_graph._vendor import job_apply_store as helper
 from career_evidence_graph.application_pipeline import POLICY, PROTOCOL, ApplicationPipeline

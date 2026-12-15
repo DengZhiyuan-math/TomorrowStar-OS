@@ -542,7 +542,7 @@ def test_bundled_helper_records_the_native_successor_provenance(tmp_path, monkey
     resources.mkdir()
     record = builder.copy_cua_driver(resources, driver)
     assert record["sha256"] == digest
-    # One bundled driver serves the script and native takeover (MC-10 successor).
+    # The App bundles one reviewed driver (MC-10 successor).
     assert record["source_manifest_sha256"] == (
         "f64c104d7dbb66704689bc6e30f300709716e7e055b1e154eac9f3b00f0593ca"
     )

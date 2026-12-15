@@ -226,7 +226,7 @@ def test_the_scan_sees_function_local_write_path_imports():
     assert "application_experience_content" in _package_imports("application_experience_latex")
     assert "application_content_reconcile" in _package_imports("application_resume_versions")
     assert "application_material_packet" in _package_imports("application_matching_pipeline")
-    assert "application_form_state" in _package_imports("application_worker")
+    assert "application_flow_store" in _package_imports("application_worker")
 
 
 def test_statically_reachable_modules_are_in_their_role_or_exempt():

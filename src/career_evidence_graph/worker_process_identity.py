@@ -29,18 +29,6 @@ def process_identity(pid: int) -> dict | None:
     return observed[0] if observed is not None else None
 
 
-def process_parent_identity(pid: int) -> dict | None:
-    """Read the direct kernel parent while the child's identity stays unchanged."""
-    before = _process_information(pid)
-    if before is None or type(before[1]) is not int or before[1] <= 0 or before[1] == pid:
-        return None
-    parent = _process_information(before[1])
-    after = _process_information(pid)
-    if before != after or parent is None:
-        return None
-    return parent[0]
-
-
 def _process_information(pid: int):
     """Share one kernel read between existing identity and direct-parent checks."""
     if sys.platform != "darwin" or type(pid) is not int or pid <= 0:

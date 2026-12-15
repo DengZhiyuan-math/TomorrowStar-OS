@@ -10,7 +10,7 @@ from test_pipeline_recommendation_queue import drive
 
 from career_evidence_graph.application_flow import ApplicationFlowService
 from career_evidence_graph.application_pipeline import ApplicationPipeline
-from career_evidence_graph.application_worker import WorkerService, start_run
+from career_evidence_graph.application_worker import WorkerService
 from career_evidence_graph.career_portal_data import PortalDataError
 
 
@@ -80,77 +80,6 @@ def test_pipeline_cancel_retains_current_job_and_unknown_page_effect(cancellable
     assert result["current_cancellation"]["status"] == ("partial" if unknown else "complete")
     pipeline._tick()
     assert pipeline.snapshot()["active_task_id"] == task_id
-
-
-def test_cancellation_waits_for_codex_and_reconciles_without_another_user_request(
-    cancellable_pipeline,
-):
-    import time
-
-    pipeline, flow, _, worker = cancellable_pipeline
-    pipeline.start(request_id="begin-draining-job")
-    first = drive(pipeline, "filling")
-    task_id = first["active_task_id"]
-    run_id = start_run(worker.store)
-    state = worker.store.load()
-    state["control"] = "running"
-    job = state["jobs"][0]
-    job.update(status="filling", page_open=True)
-    job["page_observation"] = {
-        "run_id": run_id,
-        "page_id": "retained-page",
-        "event": "observed",
-        "at": time.time(),
-    }
-    job["form_state"] = {
-        "binding": {
-            "run_id": run_id,
-            "page_id": "retained-page",
-            "document_token": "retained-document",
-            "step": job["job_url"],
-        }
-    }
-    worker.store.save(state)
-    identifier = job["application_id"]
-    worker.request(
-        "request-assistance",
-        {
-            "application_id": identifier,
-            "binding": worker.assistance_context(identifier)["binding"],
-            "request_id": "draining-assistance",
-        },
-    )
-    reference = worker.assistance_context(identifier)["assistance_ref"]
-    worker.request(
-        "claim-assistance",
-        {
-            "application_id": identifier,
-            "assistance_ref": reference,
-            "request_id": "draining-claim",
-        },
-    )
-    result = pipeline.cancel_current(request_id="cancel-draining-job")
-    assert result["current_cancellation"]["status"] == "stopping"
-    assert result["current_cancellation"]["worker_status"] == "stopping"
-    stop = worker.store.load()["jobs"][0]["assistance"]["stop"]
-    worker.record_assistance_stop(
-        identifier,
-        reference,
-        {
-            "tools_revoked": True,
-            "local_tools_drained": True,
-            "process_stopped": True,
-            "native_turn_id": None,
-            "native_turn_status": "idle",
-            "stop_status": "stopped",
-        },
-        request_id=stop["request_id"],
-    )
-    pipeline._tick()
-    completed = pipeline.snapshot()
-    assert completed["current_cancellation"]["status"] == "complete"
-    assert completed["status"] == "cancelled" and completed["active_task_id"] == task_id
-    assert flow.calls.count(("cancel-preparation", task_id)) == 1
 
 
 def test_partial_preparation_cancel_reuses_confirmed_worker_stop(cancellable_pipeline, monkeypatch):

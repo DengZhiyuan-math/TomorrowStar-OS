@@ -575,17 +575,6 @@ class SupplementalMaterials:
             return False
         return self._prepare_fields(job, batch_id, observed)
 
-    def prepare_cover_letter(self, job, batch_id, observed, *, temporary=None, page_binding=None):
-        """Only the adopted letter's delivery for these fields, by the same policy.
-
-        A page the script parsed to zero questions still shows its letter entrance
-        to the native takeover; other field materials stay with the script.
-        """
-        self._begin(job, temporary=temporary, page_binding=page_binding)
-        if self._letter_branch is None:
-            return True
-        return self._prepare_cover_letter(job, batch_id, observed)
-
     def _letter_state(self, job, batch_id, requirements, **changes):
         view = {**requirements, **changes}
         if view != job.get("cover_letter_delivery"):
