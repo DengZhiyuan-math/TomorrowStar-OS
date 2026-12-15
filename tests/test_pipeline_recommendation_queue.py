@@ -577,7 +577,7 @@ def test_a_high_value_job_waits_for_the_resume_plan_and_feedback_plans_again(
         )
         pending.discard(identifier)  # The planner runs before any review.
         attempts.append(identifier)
-        allowed = flow.callbacks["plan_allowed"]
+        allowed = flow.resume_review.allows_plan
         if (
             identifier not in selected
             and not allowed(identifier, None)
@@ -598,7 +598,7 @@ def test_a_high_value_job_waits_for_the_resume_plan_and_feedback_plans_again(
         return original(identifier, revision, stage)
 
     flow.start = start
-    flow.resume_plan = lambda task_id: (
+    pipeline.review.plan = lambda task_id: (
         None
         if task_id in pending
         else {
@@ -626,7 +626,7 @@ def test_a_high_value_job_waits_for_the_resume_plan_and_feedback_plans_again(
         plans[task_id] = {"assignments": [{"experience_id": "exp-b"}]}
         pending.add(task_id)
 
-    flow.replan_resume = replan
+    pipeline.review._replan = replan
     selections, points = [], []
 
     def select(task_id, evidence, experiences):
@@ -641,9 +641,9 @@ def test_a_high_value_job_waits_for_the_resume_plan_and_feedback_plans_again(
         for row in plans[task_id]["assignments"]:
             row["writing_requirements"] = changes.get(row["experience_id"], [])
 
-    flow.select_resume_experiences = select
-    flow.reopen_resume_selection = selected.discard
-    flow.edit_resume_points = edit
+    pipeline.review.select = select
+    pipeline.review._reopen = selected.discard
+    pipeline.review._edit_points = edit
     pipeline.start(request_id="precision")
     waiting = drive(pipeline, "needs_input")
     assert waiting["wait_reason"] == "resume_plan_review"
@@ -752,9 +752,9 @@ def test_a_high_value_job_waits_for_its_bullets_and_revises_one_experience(
         task = flow.tasks[identifier]
         blocked = (
             "resume_plan_review_required"
-            if not flow.callbacks["plan_allowed"](identifier, plan)
+            if not flow.resume_review.allows_plan(identifier, plan)
             else "resume_wording_review_required"
-            if flow.callbacks["wording_review_required"](identifier) and approved != set(bullets)
+            if flow.resume_review.waits_for_wording(identifier) and approved != set(bullets)
             else None
         )
         if blocked:
@@ -779,8 +779,8 @@ def test_a_high_value_job_waits_for_its_bullets_and_revises_one_experience(
             bullets[experience_id] = [{"id": key, "text": text} for key, text in items.items()]
 
     flow.start = start
-    flow.resume_plan = lambda task_id: {"plan": plan, "overview": {"chosen": []}}
-    flow.resume_wording = lambda task_id: {
+    pipeline.review.plan = lambda task_id: {"plan": plan, "overview": {"chosen": []}}
+    pipeline.review.wording = lambda task_id: {
         "experiences": [
             {
                 "experience_id": eid,
@@ -792,8 +792,8 @@ def test_a_high_value_job_waits_for_its_bullets_and_revises_one_experience(
             for eid, items in bullets.items()
         ]
     }
-    flow.revise_resume_wording = revise
-    flow.approve_resume_wording = lambda task_id, experience_id=None: approved.update(
+    pipeline.review.revise_wording = revise
+    pipeline.review.approve_wording = lambda task_id, experience_id=None: approved.update(
         [experience_id] if experience_id else bullets
     )
     pipeline.start(request_id="wording")
@@ -826,13 +826,13 @@ def test_a_high_value_job_waits_for_its_bullets_and_revises_one_experience(
     assert not approved
     # 2026-11-12: leaving an experience out goes back to the selection, not a rewrite.
     reopened = []
-    flow.reopen_resume_selection = reopened.append
+    pipeline.review._reopen = reopened.append
     pipeline.continue_current(request_id="reselect", plan_reselect=True)
     assert reopened == [edited["active_task_id"]]
     assert drive(pipeline, "needs_input")["wait_reason"] == "resume_wording_review"
     # Headline, summary and skills are written again only when the user asks.
     regenerated = []
-    flow.regenerate_resume_global = regenerated.append
+    pipeline.review._regenerate_global = regenerated.append
     pipeline.continue_current(request_id="regenerate", regenerate_global=True)
     assert regenerated == [edited["active_task_id"]]
     assert drive(pipeline, "needs_input")["wait_reason"] == "resume_wording_review"

@@ -34,7 +34,21 @@ class FakeFlow:
 
 
 def review(flow, items):
-    return ResumeReview(flow, lambda: {"items": items})
+    """A Résumé Review over the fake flow's plan and bullets, recording other calls."""
+    check = ResumeReview(flow, lambda: {"items": items})
+    check.plan = flow.resume_plan
+    check.wording = flow.resume_wording
+    for name in (
+        "select",
+        "approve_wording",
+        "revise_wording",
+        "_reopen",
+        "_regenerate_global",
+        "_edit_points",
+        "_replan",
+    ):
+        setattr(check, name, getattr(flow, name))
+    return check
 
 
 def test_only_a_job_with_reasons_needs_review():
@@ -106,5 +120,17 @@ def test_reselecting_or_regenerating_from_the_bullets_goes_on_writing(key):
     state = {"items": [item], "wording_review": {}}
     flow = FakeFlow()
     assert review(flow, [item]).act(state, "wording", {"id": "t"}, {key: True}) is True
-    assert flow.calls[0][0] in {"reopen_resume_selection", "regenerate_resume_global"}
+    assert flow.calls[0][0] == {"plan_reselect": "_reopen"}.get(key, "_regenerate_global")
     assert "wording_review" not in state
+
+
+def test_a_task_without_a_writing_handoff_has_no_plan_and_no_bullets():
+    flow = SimpleNamespace(resume_handoff=lambda task_id: (object(), None))
+    check = ResumeReview(flow, None)
+    assert check.plan("t") is None
+    with pytest.raises(PortalDataError) as missing:
+        check.wording("t")
+    assert missing.value.code == "resume_wording_unavailable"
+    with pytest.raises(PortalDataError) as missing:
+        check._replan("t", "shorter")
+    assert missing.value.code == "resume_plan_unavailable"

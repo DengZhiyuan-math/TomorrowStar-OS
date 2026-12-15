@@ -302,8 +302,7 @@ class ApplicationPipeline:
         # Flow consults this permit from the first tick, so register it before the thread.
         flow.callbacks["preparation_allowed"] = self.preparation_allowed
         self.review = ResumeReview(flow, self._load)
-        flow.callbacks["plan_allowed"] = self.review.allows_plan
-        flow.callbacks["wording_review_required"] = self.review.waits_for_wording
+        flow.resume_review = self.review
         self._thread = None
         if self._owner:
             self._thread = threading.Thread(
@@ -3459,9 +3458,9 @@ class ApplicationPipeline:
             reason = progress["wait_reason"]
             pending = (
                 reason == "resume_plan_review"
-                and self.flow.resume_plan(task["id"]) is None
+                and self.review.plan(task["id"]) is None
                 or reason == "resume_wording_review"
-                and self.flow.resume_wording(task["id"]) is None
+                and self.review.wording(task["id"]) is None
             )
             if pending and progress["continuation"] is not None:
                 # 2026-11-12: a re-plan the user asked for is still pending; the planner

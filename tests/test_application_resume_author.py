@@ -15,6 +15,7 @@ from career_evidence_graph import application_experience_latex as generation
 from career_evidence_graph import application_resume_author as resume_author
 from career_evidence_graph.application_resume_author import execute_content_generation
 from career_evidence_graph.application_resume_content import validate_plan
+from career_evidence_graph.application_resume_review import ResumeReview
 from career_evidence_graph.career_portal_data import PortalDataError
 
 
@@ -65,6 +66,15 @@ def author_output(request):
         # The writer's union schema is answered inside "result".
         return {"result": scoped_output(request["context"])}
     return {"passed": True, "issues": [], "content_patch": None, "rewrite_experience_ids": []}
+
+
+def _review(flow, *, allows_plan=None, waits_for_wording=None):
+    """A Résumé Review whose permits the test decides; plans pass, bullets go on."""
+    review = ResumeReview(flow, None)
+    review.allows_plan = allows_plan or (lambda task_id, plan: True)
+    review.waits_for_wording = waits_for_wording or (lambda task_id: False)
+    flow.resume_review = review
+    return review
 
 
 def test_experience_writers_run_at_the_same_time(json_flow):
@@ -592,8 +602,8 @@ def test_flow_continues_a_reviewed_plan_through_its_unadopted_handoff(json_flow)
         return response({"supported": True, "reason": "Synthetic sources preserved."})
 
     case.store.model_runner = runner
-    case.flow.callbacks["plan_allowed"] = lambda task_id, plan: (
-        plan is not None and digest(plan) in approved
+    review = _review(
+        case.flow, allows_plan=lambda task_id, plan: plan is not None and digest(plan) in approved
     )
     task = case.flow.create(case.job["id"], case.job["revision"])
     case.flow.start(task["id"], task["revision"], "analysis")
@@ -613,9 +623,9 @@ def test_flow_continues_a_reviewed_plan_through_its_unadopted_handoff(json_flow)
     progress = case.flow.progress(task["id"])
     assert progress["wait_reason"] == "resume_plan_review" and progress["can_continue"]
     # First the evidence and experience choice, then the drafted points.
-    shown = case.flow.resume_plan(task["id"])
+    shown = review.plan(task["id"])
     assert shown["plan"] is None and shown["overview"]["stage"] == "selection"
-    case.flow.select_resume_experiences(
+    review.select(
         task["id"],
         {str(row["index"]): row["evidence"] for row in shown["overview"]["requirements"]},
         shown["overview"]["selected"],
@@ -629,7 +639,7 @@ def test_flow_continues_a_reviewed_plan_through_its_unadopted_handoff(json_flow)
     waiting = wait_for(
         case.flow, task["id"], lambda row: stopped(row, waiting["stages"]["resume"]["attempt_id"])
     )
-    plan = case.flow.resume_plan(task["id"])
+    plan = review.plan(task["id"])
     assert plan["overview"]["stage"] == "points"
     approved.add(digest(plan["plan"]))
     case.flow.continue_preparation(
@@ -714,7 +724,7 @@ def test_flow_reviews_drafted_bullets_before_generating_the_resume(json_flow):
         return response({"supported": True, "reason": "Synthetic sources preserved."})
 
     case.store.model_runner = runner
-    case.flow.callbacks["wording_review_required"] = lambda task_id: True
+    review = _review(case.flow, waits_for_wording=lambda task_id: True)
     task = case.flow.create(case.job["id"], case.job["revision"])
     case.flow.start(task["id"], task["revision"], "analysis")
     task = wait_for(case.flow, task["id"], lambda row: row["status"] == "analysis_ready")
@@ -729,11 +739,9 @@ def test_flow_reviews_drafted_bullets_before_generating_the_resume(json_flow):
     waiting = wait_for(case.flow, task["id"], stopped)
     assert case.flow.progress(task["id"])["wait_reason"] == "resume_wording_review"
     assert "review" not in [row["role"] for row in requests]
-    review = case.flow.resume_wording(task["id"])
-    first, second = review["experiences"]
-    case.flow.revise_resume_wording(
-        task["id"], first["experience_id"], feedback="Name the method instead."
-    )
+    shown = review.wording(task["id"])
+    first, second = shown["experiences"]
+    review.revise_wording(task["id"], first["experience_id"], feedback="Name the method instead.")
     before = len(requests)
     case.flow.continue_preparation(
         task["id"],
@@ -753,20 +761,20 @@ def test_flow_reviews_drafted_bullets_before_generating_the_resume(json_flow):
     assert len(rewritten) == 1
     assert rewritten[0]["context"]["user_feedback"] == ["Name the method instead."]
     handoff = waiting["experience_handoff"]["id"]
-    case.flow.approve_resume_wording(task["id"], first["experience_id"])
+    review.approve_wording(task["id"], first["experience_id"])
     assert not generation.wording_is_approved(case.store, handoff)
     item = second["items"][0]
-    case.flow.revise_resume_wording(
+    review.revise_wording(
         task["id"], second["experience_id"], items={item["id"]: "Hand-written bullet."}
     )
-    edited = case.flow.resume_wording(task["id"])["experiences"][1]["items"][0]
+    edited = review.wording(task["id"])["experiences"][1]["items"][0]
     assert edited == {"id": item["id"], "text": "Hand-written bullet.", "edited": True}
     # Editing one experience leaves the other's confirmation in place.
-    assert [row["confirmed"] for row in case.flow.resume_wording(task["id"])["experiences"]] == [
+    assert [row["confirmed"] for row in review.wording(task["id"])["experiences"]] == [
         True,
         False,
     ]
-    case.flow.approve_resume_wording(task["id"], second["experience_id"])
+    review.approve_wording(task["id"], second["experience_id"])
     assert generation.wording_is_approved(case.store, handoff)
     case.flow.continue_preparation(
         task["id"],

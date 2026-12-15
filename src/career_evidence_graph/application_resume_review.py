@@ -43,6 +43,69 @@ class ResumeReview:
         self.flow = flow
         self._load = load
 
+    def _handoff(self, task_id, code="resume_wording_unavailable"):
+        store, identifier = self.flow.resume_handoff(task_id)
+        if not identifier:
+            message = (
+                "当前岗位没有可调整的简历计划。"
+                if code == "resume_plan_unavailable"
+                else "当前岗位没有简历写作交付。"
+            )
+            raise PortalDataError(code, message, 409)
+        return store, identifier
+
+    def plan(self, task_id):
+        """What the user reviews of the résumé plan now, or None while it is planned."""
+        from .application_experience_latex import plan_review
+
+        store, identifier = self.flow.resume_handoff(task_id)
+        return plan_review(store, identifier) if identifier else None
+
+    def wording(self, task_id):
+        """The drafted bullets the user reviews, or None while drafting."""
+        from .application_experience_latex import wording_review
+
+        return wording_review(*self._handoff(task_id))
+
+    def select(self, task_id, evidence, experiences):
+        """Keep the user's evidence and experiences for this résumé (2026-11-12)."""
+        from .application_experience_latex import select_experiences
+
+        return select_experiences(*self._handoff(task_id), evidence, experiences)
+
+    def approve_wording(self, task_id, experience_id=None):
+        from .application_experience_latex import approve_wording
+
+        return approve_wording(*self._handoff(task_id), experience_id)
+
+    def revise_wording(self, task_id, experience_id, *, feedback=None, items=None):
+        from .application_experience_latex import revise_wording
+
+        return revise_wording(
+            *self._handoff(task_id), experience_id, feedback=feedback, items=items
+        )
+
+    def _reopen(self, task_id):
+        from .application_experience_latex import reopen_selection
+
+        return reopen_selection(*self._handoff(task_id))
+
+    def _regenerate_global(self, task_id):
+        from .application_experience_latex import regenerate_global
+
+        return regenerate_global(*self._handoff(task_id))
+
+    def _edit_points(self, task_id, points):
+        from .application_experience_latex import edit_plan_points
+
+        return edit_plan_points(*self._handoff(task_id), points)
+
+    def _replan(self, task_id, feedback):
+        """Ask the planner again with the user's instruction before any writing."""
+        from .application_experience_latex import request_replan
+
+        return request_replan(*self._handoff(task_id, "resume_plan_unavailable"), feedback)
+
     def _saved_item(self, task_id):
         with self.flow.applications.write_lock():
             return next(
@@ -74,13 +137,13 @@ class ResumeReview:
         reasons = {"reasons": list(item.get("precision_selection") or [])}
         if stage == "plan":
             try:
-                current = self.flow.resume_plan(task["id"])
+                current = self.plan(task["id"])
             except (PortalDataError, OSError, ValueError, KeyError):
                 current = None
             state["plan_review"] = current and current["overview"] | reasons
         else:
             try:
-                current = self.flow.resume_wording(task["id"])
+                current = self.wording(task["id"])
             except (PortalDataError, OSError, ValueError, KeyError):
                 current = None
             state["wording_review"] = current and current | reasons
@@ -99,7 +162,7 @@ class ResumeReview:
         """Continue approves the shown plan; written feedback plans again first."""
         item = next(row for row in state["items"] if row.get("task_id") == task["id"])
         feedback = (payload.get("plan_feedback") or "").strip()
-        current = self.flow.resume_plan(task["id"])
+        current = self.plan(task["id"])
         if current is None:
             raise PortalDataError(
                 "resume_plan_unavailable", "简历计划尚不能核验，请稍后重试。", 409
@@ -112,9 +175,9 @@ class ResumeReview:
             self.panel(state, task, "plan")
             return False
         if payload.get("plan_reselect"):
-            self.flow.reopen_resume_selection(task["id"])
+            self._reopen(task["id"])
         elif payload.get("regenerate_global"):
-            self.flow.regenerate_resume_global(task["id"])
+            self._regenerate_global(task["id"])
         elif current["plan"] is None or "plan_selection" in payload:
             # 2026-11-12 (user decision): the user's evidence and experiences, or the
             # shown suggestion when Continue is pressed without changes.
@@ -123,19 +186,17 @@ class ResumeReview:
                 "evidence": {str(row["index"]): row["evidence"] for row in shown["requirements"]},
                 "experiences": shown["selected"],
             }
-            selected = self.flow.select_resume_experiences(
-                task["id"], chosen["evidence"], chosen["experiences"]
-            )
+            selected = self.select(task["id"], chosen["evidence"], chosen["experiences"])
             if item.get("plan_approval") and not selected.get("mapping_required"):
                 # 2026-11-12 (user decision): experiences only removed or reordered keep
                 # the points the user already approved; no second points review.
-                item["plan_approval"] = plan_key(self.flow.resume_plan(task["id"])["plan"])
+                item["plan_approval"] = plan_key(self.plan(task["id"])["plan"])
         elif feedback:
-            self.flow.replan_resume(task["id"], feedback)
+            self._replan(task["id"], feedback)
         else:
             if payload.get("plan_points"):
-                self.flow.edit_resume_points(task["id"], payload["plan_points"])
-                current = self.flow.resume_plan(task["id"])
+                self._edit_points(task["id"], payload["plan_points"])
+                current = self.plan(task["id"])
             item["plan_approval"] = plan_key(current["plan"])
         state.pop("plan_review", None)
         return True
@@ -151,9 +212,9 @@ class ResumeReview:
             # only receive rewrite instructions here. Its selection is changed instead;
             # headline, summary and skills are written again only on request.
             if payload.get("plan_reselect"):
-                self.flow.reopen_resume_selection(task["id"])
+                self._reopen(task["id"])
             else:
-                self.flow.regenerate_resume_global(task["id"])
+                self._regenerate_global(task["id"])
             state.pop("wording_review", None)
             return True
         changes = payload.get("wording_changes")
@@ -161,19 +222,17 @@ class ResumeReview:
         if changes:
             for experience_id, change in changes.items():
                 if change.get("confirm") is True:
-                    self.flow.approve_resume_wording(task["id"], experience_id)
+                    self.approve_wording(task["id"], experience_id)
                 elif "feedback" in change:
                     rewrite = True
-                    self.flow.revise_resume_wording(
+                    self.revise_wording(
                         task["id"], experience_id, feedback=change["feedback"].strip()
                     )
                 else:
-                    self.flow.revise_resume_wording(
-                        task["id"], experience_id, items=change["items"]
-                    )
+                    self.revise_wording(task["id"], experience_id, items=change["items"])
         else:
-            self.flow.approve_resume_wording(task["id"])
-        current = None if rewrite else self.flow.resume_wording(task["id"])
+            self.approve_wording(task["id"])
+        current = None if rewrite else self.wording(task["id"])
         if current is not None and not all(row.get("confirmed") for row in current["experiences"]):
             # Still waiting on other experiences: show the updated wording, stay stopped.
             self.panel(state, task, "wording")
